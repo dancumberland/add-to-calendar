@@ -2,7 +2,7 @@
 """
 Kit Calendar — Weekly Health Check
 Runs on the VPS via cron, tests all calendar buttons end-to-end,
-and sends results to Slack alongside the weekly usage report.
+and only sends failures when explicitly started in scheduled mode.
 
 Deploy to VPS:
   mkdir -p /home/claude/kit-calendar-health
@@ -10,11 +10,11 @@ Deploy to VPS:
   chmod +x /home/claude/kit-calendar-health/health_check.py
 
 Cron (Friday 7pm UTC = Friday 1pm CT — same time as weekly report):
-  0 19 * * 5 /usr/bin/python3 /home/claude/kit-calendar-health/health_check.py >> /home/claude/kit-calendar-health/health_check.log 2>&1
+  0 19 * * 5 /usr/bin/python3 /home/claude/kit-calendar-health/health_check.py --scheduled >> /home/claude/kit-calendar-health/health_check.log 2>&1
 
 Environment (reads Slack webhook from VPS file, no .env needed):
-  Webhook file: /home/claude/dancumberlandlabs-content/.slack-webhook
-  Fallback:     SLACK_WEBHOOK_URL environment variable
+  Webhook file: /home/claude/.fleet/.systems-slack-webhook
+  Fallback:     SYSTEMS_SLACK_WEBHOOK_URL environment variable
 """
 
 import json
@@ -394,10 +394,12 @@ def main():
     passed = sum(1 for r in results if r["passed"])
     print(f"\nResults: {passed}/{len(results)} passed ({total_ms}ms)")
 
-    if passed != len(results):
+    if passed != len(results) and sys.argv[1:] == ["--scheduled"]:
         payload = build_slack_payload(results, total_ms)
         ok = send_slack(payload)
         print("Slack failure notification sent." if ok else "Slack notification FAILED.")
+    elif passed != len(results):
+        print("Manual check failed. No notification sent.")
     else:
         print("All checks passed; Slack all-clear suppressed.")
 

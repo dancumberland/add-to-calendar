@@ -1,42 +1,32 @@
-import { trackDailyUsage } from "../../utils/analytics.js";
+import { acknowledgeRevision } from "../../utils/revision.js";
+import { configured, httpsEndpoint } from '../../utils/auth.js';
+import { trackPublicRender } from "../../utils/analytics.js";
 import { DateTime } from "luxon";
 import { resolveTimezone, recoverClickedDate } from "../../utils/kitDate.js";
 
-// Corpus logger — POSTs to VPS receiver (unlimited retention, JSONL files).
-// VPS_LOG_URL: http://159.203.139.119:9201/log
-// Logs at: /home/claude/kit-calendar-log-receiver/logs/corpus-YYYY-MM-DD.jsonl
-// Falls back to console.log if VPS_LOG_URL is not set.
+// Public traffic has no verified Kit identity. Forward only bounded diagnostic
+// fields to an explicitly configured TLS receiver. Never log the raw request.
 function corpusLog(payload) {
-  if (process.env.VPS_LOG_URL) {
-    fetch(process.env.VPS_LOG_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(process.env.VPS_LOG_SECRET
-          ? { Authorization: `Bearer ${process.env.VPS_LOG_SECRET}` }
-          : {}),
-      },
-      body: JSON.stringify(payload),
-    }).catch(() => {});
-  } else {
-    console.log(JSON.stringify(payload));
+  const url = httpsEndpoint(process.env.VPS_LOG_URL);
+  const key = process.env.VPS_LOG_SECRET;
+  if (!url || !configured(key)) return;
+  const fields = { source: "public", verified: false, timestamp: new Date().toISOString() };
+  for (const [name, value] of Object.entries(payload)) {
+    if (typeof value === "string") fields[name] = value.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 80);
+    if (Number.isFinite(value)) fields[name] = value;
   }
+  fetch(url, {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(2000),
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify(fields),
+  }).catch(() => {});
 }
 
 // Timezone resolution (TIMEZONE_MAP + resolveTimezone) and the Kit date-recovery logic
 // now live in utils/kitDate.js — the single source of truth shared with the test suite.
 // See docs/KIT-DATE-SPEC.md and memory/learnings.md for the bug history.
-
-// Infer event type from title/description for analytics
-function inferEventType(title, description = '') {
-  const text = `${title} ${description}`.toLowerCase();
-  if (text.includes('meeting') || text.includes('call') || text.includes('zoom')) return 'meeting';
-  if (text.includes('appointment') || text.includes('doctor') || text.includes('dentist')) return 'appointment';
-  if (text.includes('birthday') || text.includes('anniversary')) return 'personal';
-  if (text.includes('deadline') || text.includes('due') || text.includes('submit')) return 'deadline';
-  if (text.includes('event') || text.includes('conference') || text.includes('workshop')) return 'event';
-  return 'other';
-}
 
 // Check for DST edge cases (ambiguous or invalid times)
 // Returns: { valid: true } or { valid: false, reason: string, suggestion: DateTime }
@@ -50,7 +40,7 @@ function checkDSTEdgeCases(dt, timezone) {
   try {
     const possibleOffsets = dt.getPossibleOffsets?.();
     if (possibleOffsets && possibleOffsets.length > 1) {
-      console.warn(`⚠️ DST AMBIGUOUS TIME: ${dt.toString()} in ${timezone} has ${possibleOffsets.length} possible interpretations`);
+      debug(`⚠️ DST AMBIGUOUS TIME: ${dt.toString()} in ${timezone} has ${possibleOffsets.length} possible interpretations`);
       // We'll use the first (earlier) occurrence by default
       return {
         valid: true,
@@ -73,7 +63,7 @@ function checkDSTEdgeCases(dt, timezone) {
   }, { zone: timezone });
 
   if (recreated.hour !== dt.hour || recreated.minute !== dt.minute) {
-    console.warn(`⚠️ DST GAP TIME: Requested time was adjusted from ${dt.hour}:${dt.minute} to ${recreated.hour}:${recreated.minute} due to DST spring-forward`);
+    debug(`⚠️ DST GAP TIME: Requested time was adjusted from ${dt.hour}:${dt.minute} to ${recreated.hour}:${recreated.minute} due to DST spring-forward`);
     return {
       valid: true,
       warning: 'time_adjusted',
@@ -98,7 +88,7 @@ function validateAmPm(ampm) {
   return ampm && ['AM', 'PM', 'am', 'pm'].includes(ampm);
 }
 
-// Kit payload keys. Schema monitor alerts when Kit sends keys outside this set.
+// Kit payload keys. Schema monitor records when Kit sends keys outside this set.
 // Update this list (and docs/KIT-DATE-SPEC.md) when Kit adds new fields.
 //
 // SCOPE: Detects key *additions* only. It does NOT detect:
@@ -116,9 +106,10 @@ const KNOWN_SETTINGS_KEYS = [
 
 // Debug logging — only emits when DEBUG=true in environment.
 // Never touches the structured corpus log entries.
-const debug = (...a) => process.env.DEBUG && console.log(...a);
+const debug = (...a) => process.env.DEBUG === "true" && process.env.VERCEL_ENV !== "production" && console.log(...a);
 
 export default async function handler(req, res) {
+  acknowledgeRevision(req, res);
   // ---- CORS ----
   if (req.method === "OPTIONS") {
     res.setHeader("Access-Control-Allow-Origin", "*");
@@ -158,34 +149,9 @@ export default async function handler(req, res) {
       alignment = "center"
     } = settings;
 
-    // ===== KIT BOUNDARY SCHEMA MONITOR =====
-    // Detects when Kit sends payload keys we've never seen — earliest possible catch point
-    // for a "Mode D" scenario where Kit changes their format before downstream logic fails.
-    const unknownKeys = Object.keys(settings).filter(k => !KNOWN_SETTINGS_KEYS.includes(k));
-    if (unknownKeys.length > 0) {
-      corpusLog({
-        event: 'kit_schema_change',
-        timestamp: new Date().toISOString(),
-        unknown_keys: unknownKeys,
-        settings_snapshot: settings,
-      });
-      const webhookUrl = process.env.SLACK_WEBHOOK_URL;
-      if (webhookUrl) {
-        fetch(webhookUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            blocks: [{
-              type: 'section',
-              text: {
-                type: 'mrkdwn',
-                text: `⚠️ *Kit Calendar — Unknown payload keys detected*\nNew fields: \`${unknownKeys.join(', ')}\`\nKit may have changed their calendar block format. Check Vercel logs.`,
-              },
-            }],
-          }),
-        }).catch(e => console.error('Schema monitor alert failed:', e.message));
-      }
-    }
+    // Never trust arbitrary settings, field names or timezone labels as Slack content.
+    const unknownCount = Object.keys(settings).filter(k => !KNOWN_SETTINGS_KEYS.includes(k)).length;
+    if (unknownCount) corpusLog({ event: "kit_schema_change", unknown_count: unknownCount });
 
     // Detect which format Kit sent — v2 (start/duration/timezone) vs v1 (date/start_time/etc.)
     const isV2Format = !!(startISO && durationMinutes && timezoneIANA);
@@ -249,27 +215,10 @@ export default async function handler(req, res) {
         // Track it so we can add the name to utils/kitDate.js before more creators hit it.
         corpusLog({
           event: 'kit_timezone_unmapped',
-          timestamp: new Date().toISOString(),
           raw_tz: tz,
           resolved_iana: tzResolution.iana,
           method: tzResolution.method,
         });
-        const webhookUrl = process.env.SLACK_WEBHOOK_URL;
-        if (webhookUrl) {
-          fetch(webhookUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              blocks: [{
-                type: 'section',
-                text: {
-                  type: 'mrkdwn',
-                  text: `⚠️ *Kit Calendar — Unmapped timezone*\nKit sent \`${tz}\`, which isn't in TIMEZONE_MAP; fell back to \`${tzResolution.iana}\` (${tzResolution.method}). Event times may be 1h off in summer. Add it to utils/kitDate.js.`,
-                },
-              }],
-            }),
-          }).catch(e => console.error('Unmapped-tz alert failed:', e.message));
-        }
       }
       debug('V1 INPUT:', { dateISO, start_time, start_ampm, end_time, end_ampm, tz, ianaTimezone, tzMethod, alignment });
 
@@ -308,7 +257,7 @@ export default async function handler(req, res) {
 
     // Validate end time is after start time
     if (endDateTime <= startDateTime) {
-      console.warn(`⚠️ END TIME WARNING: End time (${endDateTime.toFormat('h:mm a')}) is not after start time (${startDateTime.toFormat('h:mm a')}). Event may span midnight.`);
+      debug(`⚠️ END TIME WARNING: End time (${endDateTime.toFormat('h:mm a')}) is not after start time (${startDateTime.toFormat('h:mm a')}). Event may span midnight.`);
     }
 
     // Build stateless ICS URL — all event data encoded in query params.
@@ -323,16 +272,11 @@ export default async function handler(req, res) {
     });
     const icsUrl = `${baseUrl}/api/ics?${icsParams.toString()}`;
 
-    // Track usage metrics
+    // Anonymous previews and tests count as renders, never verified events.
     try {
-      await trackDailyUsage({
-        timestamp: new Date().toISOString(),
-        timezone: ianaTimezone,
-        hasLocation: !!location,
-        eventType: inferEventType(title, description)
-      });
-    } catch (analyticsError) {
-      console.error("Analytics tracking error:", analyticsError.message);
+      await trackPublicRender();
+    } catch {
+      console.error("Public render counter unavailable");
     }
 
     const formatDateForGoogle = (dt) => dt.toUTC().toFormat("yyyyMMdd'T'HHmmss'Z'");
@@ -482,14 +426,9 @@ export default async function handler(req, res) {
       </table>
     `;
 
-    // ===== CORPUS LOG =====
-    // Structured log of every production request — builds the observability corpus
-    // for Kit's undocumented input space. 30-day retention via Vercel log drain.
-    // Use this to audit for silent failures: periodically check that resolved dates
-    // look sane relative to the raw input.
+    // Diagnostic samples are unverified, even when the payload looks like Kit.
     const corpusEntry = {
       event: 'calendar_block_request',
-      timestamp: new Date().toISOString(),
       format: isV2Format ? 'v2' : 'v1',
       timezone_iana: ianaTimezone,
       start_utc: startDateTime.toUTC().toISO(),
@@ -512,24 +451,7 @@ export default async function handler(req, res) {
     return res.status(200).json({ code: 200, html: html });
 
   } catch (err) {
-    console.error(err);
-    // Error-path corpus log — captures raw inputs even when processing fails.
-    // Without this, failed requests are invisible in the corpus (silent failure blind spot).
-    corpusLog({
-      event: 'calendar_block_error',
-      timestamp: new Date().toISOString(),
-      error: err.message,
-      format: rawSettings.start ? 'v2' : 'v1',
-      // V2 fields
-      raw_start: rawSettings.start,
-      duration: rawSettings.duration,
-      timezone: rawSettings.timezone,
-      // V1 fields
-      raw_date_iso: rawSettings.date,
-      timezone_raw: rawSettings.tz,
-      start_time: rawSettings.start_time,
-      start_ampm: rawSettings.start_ampm,
-    });
+    corpusLog({ event: "calendar_block_error", format: rawSettings.start ? "v2" : "v1" });
     res.setHeader("Content-Type", "application/json");
     // Return a 200 OK status with a JSON body that indicates the error, as per Kit docs.
     return res.status(200).json({ code: 500, errors: [err.message] });

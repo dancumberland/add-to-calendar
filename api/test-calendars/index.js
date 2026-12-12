@@ -1,7 +1,9 @@
+import { fullRevision, PRODUCTION_ORIGIN, REVISION_HEADER } from "../../utils/revision.js";
 // /api/test-calendars/index.js
 // Automated testing endpoint for calendar integrations
 // Validates that all calendar URLs are generated correctly
 
+import { hasCronAuth, httpsEndpoint, matches } from "../../utils/auth.js";
 import { buildIcs } from "../../utils/buildIcs.js";
 import { DateTime } from "luxon";
 // Shared parser — single source of truth (no more hand-copied subset that drifts).
@@ -638,13 +640,26 @@ const HTTP_TEST_CASES = [
   },
 ];
 
-async function runHttpTest(test, baseUrl) {
+async function runHttpTest(test, revision) {
+  // A promotion can race this suite. Every response (even an expected 400)
+  // must acknowledge this same release, without forwarding app credentials.
+  const baseUrl = PRODUCTION_ORIGIN;
+  async function check(url, options = {}) {
+    if (new URL(url).origin !== baseUrl) throw new Error("Unexpected test origin");
+    const response = await fetch(url, {
+      ...options, redirect: "error", signal: AbortSignal.timeout(10000),
+      headers: { ...options.headers, [REVISION_HEADER]: revision },
+    });
+    if (response.headers.get(REVISION_HEADER) !== revision) throw new Error("Release changed during check");
+    return response;
+  }
+
   const result = { name: test.name, passed: true, errors: [], details: {}, httpTest: true };
 
   try {
     if (test.fullPipeline) {
       // ---- Full pipeline: generate HTML, extract ICS URL, fetch it ----
-      const blockResp = await fetch(`${baseUrl}/api/calendar-block`, {
+      const blockResp = await check(`${baseUrl}/api/calendar-block`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ settings: test.settings }),
@@ -668,7 +683,7 @@ async function runHttpTest(test, baseUrl) {
       const icsUrl = icsMatch[1];
       result.details.icsUrl = icsUrl;
 
-      const icsResp = await fetch(icsUrl);
+      const icsResp = await check(icsUrl);
       result.details.icsStatus = icsResp.status;
 
       if (icsResp.status !== 200) {
@@ -694,7 +709,7 @@ async function runHttpTest(test, baseUrl) {
       const url = `${baseUrl}/api/ics?${params}`;
       result.details.url = url;
 
-      const resp = await fetch(url);
+      const resp = await check(url);
       result.details.status = resp.status;
 
       if (resp.status !== test.expect.status) {
@@ -819,7 +834,7 @@ export function runTest(testCase) {
 }
 
 async function sendFailureAlert(results) {
-  const webhookUrl = process.env.SLACK_WEBHOOK_URL;
+  const webhookUrl = httpsEndpoint(process.env.SLACK_WEBHOOK_URL);
   if (!webhookUrl) {
     console.error("SLACK_WEBHOOK_URL not set — cannot send test failure alert");
     return;
@@ -847,13 +862,14 @@ async function sendFailureAlert(results) {
         type: "context",
         elements: [
           { type: "mrkdwn", text: `Env: ${results.environment} · ${results.timestamp}` },
-          { type: "mrkdwn", text: `<https://kit-app-build.vercel.app/api/dashboard?secret=${encodeURIComponent(process.env.WEEKLY_REPORT_SECRET)}|View Dashboard>` },
+          { type: "mrkdwn", text: `<https://kit-app-build.vercel.app/api/dashboard|View Dashboard>` },
         ],
       },
     ],
   };
 
   const resp = await fetch(webhookUrl, {
+    redirect: "error",
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -865,21 +881,25 @@ async function sendFailureAlert(results) {
 }
 
 export default async function handler(req, res) {
-  // Verify secret for security (allow Vercel cron jobs through)
-  const secret = req.headers['x-test-secret'] || req.query.secret;
-  const expectedSecret = process.env.WEEKLY_REPORT_SECRET;
-  const isVercelCron = req.headers['x-vercel-cron'] === '1';
-  const hasCronSecret = req.headers['authorization'] === `Bearer ${process.env.CRON_SECRET}`;
-
-  // Allow if: valid secret provided, OR Vercel cron job, OR CRON_SECRET matches
-  if (expectedSecret && !isVercelCron && !hasCronSecret && secret !== expectedSecret) {
-    return res.status(401).json({ error: "Unauthorized" });
+  res.setHeader("Cache-Control", "no-store");
+  if (req.method !== "GET") return res.status(405).json({ error: "Method not allowed" });
+  const manual = matches(req.headers?.["x-test-secret"], process.env.WEEKLY_REPORT_SECRET);
+  const scheduled = !manual && hasCronAuth(req);
+  if (!manual && !scheduled) return res.status(401).json({ error: "Unauthorized" });
+  const revision = process.env.VERCEL_GIT_COMMIT_SHA;
+  if (process.env.VERCEL_ENV !== "production" || !fullRevision(revision)) {
+    return res.status(503).json({ error: "Production revision unavailable" });
+  }
+  const expected = req.headers?.[REVISION_HEADER];
+  if (expected !== undefined && expected !== revision) {
+    return res.status(409).json({ error: "Production revision changed" });
   }
 
   const startTime = Date.now();
   const results = {
     timestamp: new Date().toISOString(),
-    environment: process.env.VERCEL_ENV || "development",
+    environment: process.env.VERCEL_ENV,
+    revision,
     tests: [],
     summary: { total: 0, passed: 0, failed: 0, unitTests: 0, httpTests: 0 }
   };
@@ -895,8 +915,7 @@ export default async function handler(req, res) {
   }
 
   // Run HTTP tests (hit real endpoints over the network)
-  const baseUrl = `${req.headers["x-forwarded-proto"] || "https"}://${req.headers.host}`;
-  const httpResults = await Promise.all(HTTP_TEST_CASES.map(t => runHttpTest(t, baseUrl)));
+  const httpResults = await Promise.all(HTTP_TEST_CASES.map(t => runHttpTest(t, revision)));
   for (const result of httpResults) {
     results.tests.push(result);
     results.summary.total++;
@@ -909,10 +928,10 @@ export default async function handler(req, res) {
   results.allPassed = results.summary.failed === 0;
 
   // Log results
-  console.log("Calendar Integration Test Results:", JSON.stringify(results, null, 2));
+  console.log("Calendar Integration Test Results:", results.summary);
 
-  // Alert on failures
-  if (!results.allPassed) {
+  // Manual and CI checks are silent, including on failure.
+  if (scheduled && !results.allPassed) {
     await sendFailureAlert(results).catch(e =>
       console.error("Failed to send test failure alert:", e.message)
     );

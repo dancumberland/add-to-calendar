@@ -20,14 +20,12 @@ Let any **Kit** creator drop fully-styled “Add to Google / Apple / Microsoft C
 
 | Route | Method | What it does |
 |-------|--------|-------------|
-| `/api/calendar-block/html` | POST | • Receives JSON `{settings:{…}}` from Kit  
-• Generates unique ID & `.ics` text  
-• Stores/serves the file (in memory or temp)  
-• Builds Google & Outlook URLs  
-• Returns **HTML snippet** containing three `<a>` buttons |
-| `/api/ics/[id].js` | GET | Looks up the `.ics` text by `id` and returns it with `text/calendar` mime-type. |
-
-> *In the simplest version we can regenerate the file on-the-fly every request and skip storage entirely.*
+| `/api/calendar-block` | GET, POST | Returns Kit JSON with calendar buttons. |
+| `/api/ics` | GET | Generates a calendar download from the event parameters. |
+| `/api/ics/[id]` | Any | Returns 410 for expired legacy IDs without accessing KV. |
+| `/api/dashboard` | GET, POST | Signed session, login and logout. |
+| `/api/test-calendars` | GET | Authenticated regression runner. |
+| `/api/weekly-report` | GET, POST | Authenticated aggregation and Slack report. |
 
 ### 2.2 Plugin Settings Schema (shown to creators)
 ```json
@@ -45,96 +43,19 @@ Let any **Kit** creator drop fully-styled “Add to Google / Apple / Microsoft C
 ## Data Flow (🎈 ELI5 version)
 1. **Drag the block in** – Creator opens Kit editor and picks *Calendar Buttons*.
 2. **Fill the form** – They type title, choose the date & time.
-3. **Kit calls us** – Kit sends those details to `/api/calendar-block/html`.
+3. **Kit calls us** – Kit sends those details to `/api/calendar-block`.
 4. **We cook the goodies** – Our function mixes the data, bakes an `.ics` cookie, and wraps three colorful buttons in HTML.
 5. **Kit shows buttons** – Kit pastes that HTML into the email.
 6. **Reader clicks** – Google opens instantly OR their device downloads the `.ics` file (Apple/Outlook).  Everyone’s happy.
 
-## Proposed File Structure
-```
-Kit_App_Build/
-├── api/
-│   ├── calendar-block/
-│   │   └── html.js        # POST handler for Kit
-│   └── ics/
-│       └── [id].js        # GET handler serving .ics
-├── utils/
-│   └── buildIcs.js        # Helper to generate RFC5545 text
-├── architecture.md        # ← you are here
-└── README.md
-```
+## Public render reporting
 
-## Nice-to-Have Enhancements (future)
-- Persist generated events in a tiny KV store (Vercel KV or Deta Base) for analytics.
-- Allow custom button styles via extra plugin fields.
-- Auto-detect all-day events when no end-time provided.
-- Internationalised time-zone picker.
+`trackPublicRender()` increments only numeric counts under `public:renders:`. Daily counts expire after 30 days. The total and first and last UTC dates have no expiry. No public request sends a Slack alert. If configured, the HTTPS receiver gets bounded diagnostics marked unverified. Automated integration checks run separately under authenticated operations.
 
----
+The weekly job snapshots the previous full week into `public:renders:weekly:YYYY-MM-DD` with a 365-day expiry. Existing `usage:` records remain read-only. A prior closed weekly snapshot takes precedence for its original week. For a week spanning cutover, the new snapshot includes the retained older daily counts exactly once. The all-time count combines both periods. All counts represent unverified activity.
 
-## 3. Analytics Layer (Added 2025-11-29)
-
-Tracks usage metrics and generates weekly email reports. See [sessions/251129.1315-Email-Report-Fix.md](./sessions/251129.1315-Email-Report-Fix.md) for implementation details.
-
-### 3.1 Data Model
-
-**Daily Counters** (`usage:daily:YYYY-MM-DD`, 30-day TTL):
-- `count`: Total events created that day
-- `timezones`: Breakdown by timezone (e.g., `{"America/New_York": 5}`)
-- `eventTypes`: Breakdown by inferred type (meeting, appointment, etc.)
-- `withLocation`: Count of events that included a location
-
-**Weekly Aggregates** (`usage:weekly:YYYY-MM-DD`, 365-day TTL):
-- Sums of daily data for entire week
-- Locked in once per week via `aggregateWeeklyData()`
-- Persistent historical record (1 year retention)
-
-**All-Time Total** (`usage:total`, no expiration):
-- `totalEvents`: Sum of all events ever created
-- `allTimeTimezones`: Aggregate timezone usage (all-time)
-- `allTimeEventTypes`: Aggregate event type usage (all-time)
-- `firstEvent`: Date of first tracked event
-- `lastEventDate`: Date of most recent event
-
-### 3.2 Weekly Report Generation
-
-**Flow**:
-1. Cron job or manual trigger calls `POST /api/weekly-report`
-2. Handler calls `aggregateWeeklyData()` to lock in last week's totals
-3. `getTwelveWeekTrend()` retrieves 12 weeks of data (prefers aggregates, falls back to daily math)
-4. Email generated with 12-week chart + trend indicators
-5. Sent via Make.com webhook or Resend.com API
-
-**Report Contents**:
-- This week's event count
-- Week-over-week % change (↗️ up, ↘️ down, ➡️ flat)
-- 12-week trend chart (bars for each week, current week highlighted)
-- All-time total events created
-
-### 3.3 Files Added/Modified
-
-**New**:
-- `utils/analytics.js` – Centralized analytics module (tracking, aggregation, reporting)
-- `sessions/` – Session documentation structure
-
-**Modified**:
-- `api/calendar-block/index.js` – Now calls `trackDailyUsage()` instead of inline `trackUsage()`
-- `api/weekly-report/index.js` – Refactored to use analytics functions
-
-### 3.4 Admin Dashboard History (2026-10-02)
+The dashboard and Slack report share `getWeeklyTrendPage()`. Slack shows eight completed weeks. The dashboard uses native HTML meters and forms with scripts disabled. [Configuration and cutover](README.md#configuration-and-cutover) covers credentials and rollback.
 
 `/api/dashboard` supports 8-, 12-, 24-, and 52-week chart ranges. Pages move backward and forward by the selected range, and use completed UTC Monday-Sunday weeks to match the weekly report. The newest page excludes the in-progress week; older-page gaps are left blank when their weekly aggregate has expired rather than being shown as zero. The chart's summary cards always compare the two newest completed weeks.
 
-Weekly aggregate keys have an exact 31,536,000-second TTL from their write time; daily detail keys expire after 2,592,000 seconds. A weekly key may be written several days after its Sunday week-end, when aggregation runs. The dashboard can page back to the all-time first-event week, but expired aggregates cannot be reconstructed; those chart buckets are reported as unavailable. Authentication remains the existing `?secret=` query parameter. Range and page changes use GET navigations with the same auth query, and the response sets `Referrer-Policy: no-referrer` to avoid forwarding that URL to the Chart.js CDN.
-
-## Nice-to-Have Enhancements (future)
-- Dashboard to view real-time metrics and historical trends
-- Data reconciliation for missed weeks
-- Export usage data as CSV for analysis
-- Alert on failed weekly aggregations
-- Backfill historical data from Vercel logs if needed
-
----
-**Status:** 
-- _Initial skeleton committed – 2025-07-09_
-- _Analytics layer added – 2025-11-29_ (See [sessions/](./sessions/) for details)
+Weekly aggregate keys have an exact 31,536,000-second TTL from their write time; daily detail keys expire after 2,592,000 seconds. A weekly key may be written several days after its Sunday week-end, when aggregation runs. The dashboard can page back to the all-time first-event week, but expired aggregates cannot be reconstructed; those chart buckets are reported as unavailable.

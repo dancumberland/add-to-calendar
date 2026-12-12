@@ -58,7 +58,7 @@ Brisbane/Queensland isn't in Kit's timezone dropdown. Drafted feature request to
 ## Completed (Apr 7, 2026)
 
 ✅ Fixed WoW comparison — now compares last two completed Mon-Sun weeks (was comparing partial current week to full last week)
-✅ Added backfill route — `?backfill=true&secret=...&weeks=N` re-aggregates from daily data with `force` option
+✅ Added backfill route — `?backfill=true&weeks=N` with `x-report-secret` re-aggregates from daily data with `force` option
 ✅ Backfilled 4 weeks of weekend data (04/05: 239→396, 03/29: 395→460, 03/22: 293→350, 03/15: 317→340)
 ✅ Secured GET endpoint — requires Vercel CRON_SECRET header or query param (was unauthenticated, bots were triggering reports)
 ✅ Data reconciliation backlog item completed via backfill route
@@ -74,7 +74,7 @@ Brisbane/Queensland isn't in Kit's timezone dropdown. Drafted feature request to
 
 ✅ Fixed Apple Calendar 500 error — removed double decodeURIComponent in ICS endpoint (bug #4)
 ✅ Built corpus logging system — every Kit request logged to VPS (unlimited retention, JSONL)
-✅ Added schema monitor — Slack alert when Kit sends unknown payload keys
+✅ Added schema monitor — unverified diagnostic count for unknown payload keys
 ✅ Added VPS health check — 4 timezone scenarios, runs Friday 7pm UTC, fetches real ICS
 ✅ Added canary test — validates DTSTART date accuracy
 ✅ Added CI gate — HTTP integration tests on every push to main

@@ -4,34 +4,11 @@
 
 ---
 
-## Alert 1: Schema Monitor — Slack `kit_schema_change`
+## Diagnostic 1 — `kit_schema_change`
 
-**What it means**: Kit sent a payload key that isn't in `KNOWN_SETTINGS_KEYS`.
+The optional HTTPS receiver records an unverified count of unknown payload keys. It does not receive the settings snapshot or key names. Public renders cannot trigger Slack. A single sample cannot establish that Kit changed its schema.
 
-**Scope reminder**: This monitor detects key *additions* only. Key removal, semantic changes, and encoding drift are NOT detected here — those require corpus analysis.
-
-### Triage (5 min)
-
-1. Open Vercel logs → filter by `kit_schema_change`
-2. Find the `unknown_keys` field in the event JSON
-3. Is the key benign (e.g. `version`, `locale`, `created_at`)?
-
-**If benign:**
-- Add the key to `KNOWN_SETTINGS_KEYS` in `api/calendar-block/index.js`
-- Commit + push (CI gate will verify)
-- No user impact
-
-**If date/time related (e.g. `utc_date`, `timezone_offset`, `date_v2`):**
-- Do NOT merge anything yet
-- Read `docs/KIT-DATE-SPEC.md` — check if new key changes date parsing
-- Update `docs/KIT-DATE-SPEC.md` first to document the new behavior
-- Update date parsing in both `api/calendar-block/index.js` AND `api/test-calendars/index.js`
-- Add a regression test before deploying
-- Check corpus for `calendar_block_request` events showing the new key in `raw_date_iso`
-
-**If unknown/scary:**
-- Check if Kit recently sent a broadcast — corpus logs will show what `raw_date_iso` looks like now
-- Compare against `docs/KIT-DATE-SPEC.md` invariants
+Compare repeated observations with a confirmed Kit example. Check [the date specification](KIT-DATE-SPEC.md). For a verified new key, update `KNOWN_SETTINGS_KEYS` and the specification. For a date change, add a regression case and adjust the shared `utils/kitDate.js` parser. Run `npm test` locally. Missing keys and changes in encoding need separate validation.
 
 ---
 
@@ -76,13 +53,13 @@ vercel ls
 
 ### Triage
 
-**`VERCEL_TOKEN not set` error:**
+**Missing release credentials or revision**
 - Create token at vercel.com/account/tokens
 - Add it: `gh secret set VERCEL_TOKEN --repo dancumberland/add-to-calendar --body "your-token"`
 - Re-run the workflow
 
-**`Vercel deployment failed` error:**
-- Check Vercel dashboard for build errors
+**Production deployment failed or promotion timed out**
+- Verify the public alias serves the expected revision without platform sign-in. Check system variables and the Vercel dashboard for build errors.
 - Check if `package.json` or `vercel.json` changed
 
 **`FAILURES DETECTED` in test output:**
@@ -137,7 +114,7 @@ When Mode D (unknown failure mode) appears:
 | Check | Command |
 |-------|---------|
 | Run canary | `node scripts/canary-test.js` |
-| Run integration tests | `curl -H "x-test-secret: $WEEKLY_REPORT_SECRET" https://kit-app-build.vercel.app/api/test-calendars` |
+| Run integration tests from the released revision | `npm run test-calendars` |
 | Check recent Vercel logs | vercel.com → kit-app-build → Functions → calendar-block |
 | Trigger health check manually | `python3 scripts/vps-health-check.py` |
-| View corpus in Logtail | logtail.com → filter `event = "calendar_block_request"` |
+| View optional corpus | Filter the HTTPS receiver for `event = "calendar_block_request"` |

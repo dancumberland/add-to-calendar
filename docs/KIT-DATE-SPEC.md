@@ -56,7 +56,7 @@ Kit began sending a new format in April 2026. Both v1 and v2 are supported.
 | `rounded_corners` | string | No | CSS value e.g. `"4px"` |
 | `alignment` | string | No | `"left"`, `"center"`, `"right"`, or flex values |
 
-**Schema monitor**: If Kit sends a field not in this list, a Slack alert fires. Check `kit_schema_change` events in Vercel logs.
+**Schema monitor**: The optional receiver records `kit_schema_change` counts for extra fields. Confirm changes with a trusted Kit example.
 
 ---
 
@@ -137,7 +137,7 @@ Kit sends Rails ActiveSupport timezone names (e.g., `"Eastern Time (US & Canada)
 
 Resolution order: IANA passthrough → exact name → case-insensitive → strip `(GMT±..)` offset → **combined-label** (split on commas, take the first known city — grouped labels share one offset, so any city is correct and DST-aware) → fixed GMT offset (no DST) → UTC.
 
-134 Rails names are mapped. When resolution falls through to a fixed offset or UTC (`matched: false`), the endpoint logs a `kit_timezone_unmapped` corpus event and fires a Slack alert (the **unmapped-tz watchdog**) — so a new/unhandled name surfaces automatically instead of via a support ticket. A fixed-offset fallback has NO DST, so event times would be 1h off in summer — which is why combined-label handling exists and why the watchdog matters.
+134 Rails names are mapped. When resolution falls through to a fixed offset or UTC (`matched: false`), the endpoint records an optional unverified `kit_timezone_unmapped` diagnostic. A fixed-offset fallback has NO DST, so event times would be 1h off in summer — which is why combined-label handling exists and why the watchdog matters.
 
 **Test coverage**: Pacific, Eastern, Brisbane/AU, Dubai/UAE (Rails non-standard name), London/Helsinki/Tokyo (browser-east class), combined-label (winter GMT + summer BST).
 
@@ -216,7 +216,7 @@ All were reported by users/partners before internal detection — the unmapped-t
 
 2. **ICS encoding edge cases**: Unicode, ampersands, special characters in event title/description. Class-adjacent to Bug 4. Partially covered by HTTP test case "special chars in title".
 
-3. **New Kit timezone names / formats**: Kit adds a Rails name or label format not handled by `resolveTimezone()`. Detection: the unmapped-tz watchdog (`kit_timezone_unmapped` corpus event + Slack alert) fires on any fixed-offset/UTC fallback. Combined `"City, City (GMT±..)"` labels are handled; a genuinely unknown name still falls back (date stays correct via nearest-midnight, but the time may be 1h off in summer until the name is added to `TIMEZONE_MAP`).
+3. **New Kit timezone names / formats**: Kit adds a Rails name or label format not handled by `resolveTimezone()`. Detection: the unmapped-tz watchdog (`kit_timezone_unmapped` diagnostic, when configured) fires on any fixed-offset/UTC fallback. Combined `"City, City (GMT±..)"` labels are handled; a genuinely unknown name still falls back (date stays correct via nearest-midnight, but the time may be 1h off in summer until the name is added to `TIMEZONE_MAP`).
 
 4. **Outlook URL format change**: Microsoft changes the deeplink format. Detection: VPS health check validates Outlook URL structure weekly.
 
