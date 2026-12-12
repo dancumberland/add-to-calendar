@@ -53,13 +53,13 @@ vercel ls
 
 ### Triage
 
-**`VERCEL_TOKEN not set` error:**
+**Missing release credentials or revision**
 - Create token at vercel.com/account/tokens
 - Add it: `gh secret set VERCEL_TOKEN --repo dancumberland/add-to-calendar --body "your-token"`
 - Re-run the workflow
 
-**`Vercel deployment failed` error:**
-- Check Vercel dashboard for build errors
+**Production deployment failed or promotion timed out**
+- Verify the public alias serves the expected revision without platform sign-in. Check system variables and the Vercel dashboard for build errors.
 - Check if `package.json` or `vercel.json` changed
 
 **`FAILURES DETECTED` in test output:**
@@ -114,7 +114,7 @@ When Mode D (unknown failure mode) appears:
 | Check | Command |
 |-------|---------|
 | Run canary | `node scripts/canary-test.js` |
-| Run integration tests | `curl -H "x-test-secret: $WEEKLY_REPORT_SECRET" https://kit-app-build.vercel.app/api/test-calendars` |
+| Run integration tests from the released revision | `npm run test-calendars` |
 | Check recent Vercel logs | vercel.com → kit-app-build → Functions → calendar-block |
 | Trigger health check manually | `python3 scripts/vps-health-check.py` |
 | View optional corpus | Filter the HTTPS receiver for `event = "calendar_block_request"` |

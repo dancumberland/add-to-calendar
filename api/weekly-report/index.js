@@ -1,5 +1,6 @@
 import { DateTime } from "luxon";
 import { getWeeklyTrendPage, getAllTimeStats, aggregateWeeklyData } from "../../utils/analytics.js";
+import { REVISION_HEADER } from "../../utils/revision.js";
 import { hasCronAuth, httpsEndpoint, matches } from "../../utils/auth.js";
 
 export default async function handler(req, res) {
@@ -8,10 +9,19 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "Method not allowed" });
   }
   const manual = matches(req.headers?.["x-report-secret"], process.env.WEEKLY_REPORT_SECRET);
-  const scheduled = req.method === "GET" && hasCronAuth(req);
+  const scheduled = !manual && req.method === "GET" && hasCronAuth(req);
   const backfill = req.query?.backfill === "true";
   if ((!manual && !scheduled) || (backfill && !manual)) {
     return res.status(401).json({ error: "Unauthorized" });
+  }
+
+  if (process.env.VERCEL_ENV !== "production") {
+    return res.status(503).json({ error: "Production reports only" });
+  }
+
+  const expected = req.headers?.[REVISION_HEADER];
+  if (expected !== undefined && expected !== process.env.VERCEL_GIT_COMMIT_SHA) {
+    return res.status(409).json({ error: "Production revision changed" });
   }
 
   try {
@@ -23,6 +33,11 @@ export default async function handler(req, res) {
         results.push(await aggregateWeeklyData(target, { force: true }));
       }
       return res.status(200).json({ success: true, backfill: results });
+    }
+
+    if (manual) {
+      const report = await generateWeeklyReport();
+      return res.status(200).json({ success: true, preview: true, stats: report.summary });
     }
 
     const aggregation = await aggregateWeeklyData();

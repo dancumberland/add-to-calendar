@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { data, reads, calls, request } from "./local.js";
+import { PRODUCTION_ORIGIN, REVISION_HEADER } from "../utils/revision.js";
 import { verifyIntegrationResults } from "../utils/integrationResults.js";
 import ics from "../api/ics/index.js";
 import retired from "../api/ics/[id].js";
@@ -85,7 +86,8 @@ test("missing config, empty credentials and old auth paths cannot invoke operati
   assert.equal(reads.length + data.size + calls.length, 0);
 });
 
-test("authenticated cron and manual reports retain Slack and migration-week history", async () => {
+test("only the scheduled report sends Slack, while manual previews retain migration-week history", async () => {
+  process.env.VERCEL_ENV = "production";
   process.env.SLACK_WEBHOOK_URL = "https://slack.invalid/";
   process.env.CRON_SECRET = "cron-fixture";
   process.env.WEEKLY_REPORT_SECRET = "manual-fixture";
@@ -94,35 +96,118 @@ test("authenticated cron and manual reports retain Slack and migration-week hist
   const headers = { authorization: "Bearer cron-fixture" };
   assert.equal((await request(report, { headers, query: { backfill: "true" } })).code, 401);
   assert.equal((await request(report, { method: "POST", headers })).code, 401);
-  for (const opts of [{ headers }, { method: "POST", headers: { "x-report-secret": "manual-fixture" } }]) {
+  const manual = { headers: { "x-report-secret": "manual-fixture" } };
+  process.env.VERCEL_GIT_COMMIT_SHA = sha;
+  assert.equal((await request(report, { headers: { ...manual.headers, [REVISION_HEADER]: "b".repeat(40) } })).code, 409);
+  for (const opts of [manual, { ...manual, method: "POST" }]) {
     const response = await request(report, opts);
     assert.equal(response.code, 200);
     assert.equal(response.body.stats.thisWeekTotal, 63);
-    assert.match(calls.at(-1).body, /Unverified public renders/);
-    assert.doesNotMatch(calls.at(-1).body, /secret|fixture/);
-    assert.match(calls.at(-1).body, /\/api\/dashboard\|/);
+    assert.equal(response.body.preview, true);
+    assert.equal(calls.length, 0);
+    assert.equal(data.has("public:renders:weekly:2026-09-27"), false);
   }
-  assert.equal(calls.length, 2);
+  const sent = await request(report, { headers });
+  assert.equal(sent.code, 200);
+  assert.equal(sent.body.stats.thisWeekTotal, 63);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].body, /Unverified public renders/);
+  assert.doesNotMatch(calls[0].body, /secret|fixture/);
+  assert.match(calls[0].body, /\/api\/dashboard\|/);
   delete process.env.SLACK_WEBHOOK_URL;
   assert.equal((await request(report, { headers })).code, 500);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
 });
 
-test("authenticated integration suite runs real parser and local-only HTTP fixtures", async () => {
+const sha = "a".repeat(40);
+const testHeaders = { "x-test-secret": "fixture", [REVISION_HEADER]: sha };
+
+test("previews, missing revision and stale checks never call production or send Slack", async () => {
   process.env.WEEKLY_REPORT_SECRET = "fixture";
-  process.env.VERCEL_URL = "local.invalid";
+  process.env.CRON_SECRET = "cron";
+  process.env.VERCEL_ENV = "preview";
+  process.env.VERCEL_GIT_COMMIT_SHA = sha;
+  assert.equal((await request(suite, { headers: testHeaders })).code, 503);
+  assert.equal((await request(report, { headers: { authorization: "Bearer cron" } })).code, 503);
+  process.env.VERCEL_ENV = "production";
+  delete process.env.VERCEL_GIT_COMMIT_SHA;
+  assert.equal((await request(suite, { headers: testHeaders })).code, 503);
+  process.env.VERCEL_GIT_COMMIT_SHA = sha.slice(0, -1) + "b";
+  assert.equal((await request(suite, { headers: testHeaders })).code, 409);
+  assert.equal(calls.length + reads.length + data.size, 0);
+});
+
+test("CI and manual failures remain silent while scheduled failures retain Slack", async () => {
+  process.env.WEEKLY_REPORT_SECRET = "fixture";
+  process.env.CRON_SECRET = "cron";
+  process.env.SLACK_WEBHOOK_URL = "https://slack.invalid/";
+  process.env.VERCEL_ENV = "production";
+  process.env.VERCEL_GIT_COMMIT_SHA = sha;
+  for (const headers of [testHeaders, { "x-test-secret": "fixture" }]) {
+    const response = await request(suite, { headers });
+    assert.equal(response.code, 500); // Mock response lacks the revision receipt.
+    assert.equal(response.body.summary.failed, 6);
+  }
+  assert.ok(calls.every(call => call.url.startsWith(PRODUCTION_ORIGIN + "/")));
+  const cron = await request(suite, { headers: { authorization: "Bearer cron" } });
+  assert.equal(cron.code, 500);
+  assert.equal(calls.filter(call => call.url === process.env.SLACK_WEBHOOK_URL).length, 1);
+});
+
+test("integration suite checks every production response against the full revision", async () => {
+  process.env.WEEKLY_REPORT_SECRET = "fixture";
+  process.env.VERCEL_ENV = "production";
+  process.env.VERCEL_URL = "protected-deployment.invalid";
+  process.env.VERCEL_GIT_COMMIT_SHA = sha;
+  let requests = 0;
   globalThis.fetch = async (url, options = {}) => {
     const parsed = new URL(url);
-    assert.equal(parsed.origin, "https://local.invalid");
+    assert.equal(parsed.origin, PRODUCTION_ORIGIN);
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers[REVISION_HEADER], sha);
+    assert.equal(options.headers["x-test-secret"], undefined);
+    requests++;
+    const headers = { ...options.headers, host: parsed.host };
     const response = parsed.pathname === "/api/calendar-block"
-      ? await render(JSON.parse(options.body).settings)
-      : await request(ics, { query: Object.fromEntries(parsed.searchParams) });
-    return { status: response.code, json: () => response.body, text: () => response.body };
+      ? await request(calendar, { headers, method: "POST", body: JSON.parse(options.body) })
+      : await request(ics, { headers, query: Object.fromEntries(parsed.searchParams) });
+    return { status: response.code, headers: new Headers(response.headers),
+      json: () => response.body, text: () => response.body };
   };
-  const result = await request(suite, { headers: { "x-test-secret": "fixture" } });
+  const result = await request(suite, { headers: testHeaders });
+  assert.equal(requests, 8);
   assert.equal(result.body.summary.unitTests, TEST_CASES.length);
   assert.equal(result.body.summary.httpTests, 6);
   assert.equal(result.body.summary.failed, 0);
-  assert.match(verifyIntegrationResults(result.body), /6 HTTP/);
+  assert.match(verifyIntegrationResults(result.body, sha), /6 HTTP/);
   assert.equal(result.code, 200);
+});
+
+test("manual checks refuse stale handlers before sending an app key", async () => {
+  const { manualRequest } = await import("../scripts/manual-request.js");
+  process.env.GITHUB_SHA = sha;
+  process.env.WEEKLY_REPORT_SECRET = "fixture";
+  await assert.rejects(manualRequest("/api/weekly-report"));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, PRODUCTION_ORIGIN + "/api/ics");
+  assert.deepEqual(calls[0].headers, { [REVISION_HEADER]: sha });
+});
+
+test("the current revision permits only the fixed production manual paths", async () => {
+  const { manualRequest } = await import("../scripts/manual-request.js");
+  process.env.GITHUB_SHA = sha;
+  process.env.WEEKLY_REPORT_SECRET = "fixture";
+  await assert.rejects(manualRequest("/unexpected"));
+  for (const [path, keyHeader] of [["/api/weekly-report", "x-report-secret"], ["/api/test-calendars", "x-test-secret"]]) {
+    globalThis.fetch = async (url, options) => {
+      if (String(url) === PRODUCTION_ORIGIN + "/api/ics") {
+        return new Response(null, { status: 400, headers: { [REVISION_HEADER]: sha } });
+      }
+      assert.equal(String(url), PRODUCTION_ORIGIN + path);
+      assert.equal(options.redirect, "error");
+      assert.deepEqual(options.headers, { [keyHeader]: "fixture", [REVISION_HEADER]: sha });
+      return Response.json({ success: true });
+    };
+    assert.equal((await manualRequest(path)).result.success, true);
+  }
 });

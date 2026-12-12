@@ -8,36 +8,13 @@
  *
  * Run standalone:
  *   node scripts/canary-test.js
- *   SLACK_WEBHOOK_URL=https://... node scripts/canary-test.js
- *
- * --------------------------------------------------------------------
- * TODO — Full Kit API Canary (4-6 hours to implement):
- *
- * The tests below validate the HTTP API layer. The missing layer is
- * exercising Kit's full integration path:
- *   1. POST to Kit API to create a broadcast with a calendar block
- *   2. Send the broadcast to a test subscriber (canary email address)
- *   3. Receive the email and extract the calendar block HTML
- *   4. Click the Apple Calendar link from the actual email HTML
- *   5. Validate the ICS response
- *
- * This is the only test that would have caught all four past bugs,
- * because it exercises the Kit rendering layer that sits between
- * your API and the user's email client.
- *
- * Required credentials (store in .env.local):
- *   KIT_API_KEY=your-kit-api-key
- *   CANARY_EMAIL=your-test-subscriber@example.com
- *
- * The Kit API docs: https://developers.kit.com/v4
- * --------------------------------------------------------------------
+ *   Results stay in the console, including failures.
  */
 
 import { URL, URLSearchParams } from "url";
 import https from "https";
 
 const BASE_URL = process.env.CANARY_BASE_URL || "https://kit-app-build.vercel.app";
-const SLACK_WEBHOOK_URL = process.env.SLACK_WEBHOOK_URL;
 const REQUEST_TIMEOUT_MS = 20_000;
 
 // ---------------------------------------------------------------------------
@@ -340,40 +317,6 @@ async function runCanaryTest(test) {
 }
 
 // ---------------------------------------------------------------------------
-// Slack notification
-// ---------------------------------------------------------------------------
-async function sendSlackAlert(results) {
-  if (!SLACK_WEBHOOK_URL) return;
-
-  const failed = results.filter((r) => !r.passed);
-  const allOk = failed.length === 0;
-
-  const header = allOk
-    ? `✅ *Kit Calendar Canary — All tests passed* (${results.length}/${results.length})`
-    : `🚨 *Kit Calendar Canary — ${failed.length} test${failed.length > 1 ? "s" : ""} FAILING*`;
-
-  const lines = results.map((r) =>
-    r.passed ? `  ✅ ${r.name}` : `  ❌ ${r.name}: ${r.error}`
-  );
-
-  const payload = {
-    blocks: [
-      { type: "section", text: { type: "mrkdwn", text: [header, ...lines].join("\n") } },
-      {
-        type: "context",
-        elements: [{ type: "mrkdwn", text: `Canary · date-accuracy validated · ${new Date().toISOString().slice(0, 16)} UTC` }],
-      },
-    ],
-  };
-
-  try {
-    await httpPost(SLACK_WEBHOOK_URL, payload);
-  } catch (e) {
-    console.error("Slack notification failed:", e.message);
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 async function main() {
@@ -393,13 +336,6 @@ async function main() {
 
   const passed = results.filter((r) => r.passed).length;
   console.log(`\nResults: ${passed}/${results.length} passed`);
-
-  if (SLACK_WEBHOOK_URL) {
-    await sendSlackAlert(results);
-    console.log("Slack notification sent.");
-  } else {
-    console.log("(No SLACK_WEBHOOK_URL set — skipping Slack notification)");
-  }
 
   process.exit(passed === results.length ? 0 : 1);
 }

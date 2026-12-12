@@ -11,7 +11,7 @@
   },
   "scripts": {
     "test": "node --test utils/dashboardPaging.test.js tests/*.test.js",
-    "send-weekly-report": "node scripts/send-weekly-report.js",
+    "preview-weekly-report": "node scripts/preview-weekly-report.js",
     "test-calendars": "node scripts/test-calendar-integrations.js"
   }
 }

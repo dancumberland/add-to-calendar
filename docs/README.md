@@ -62,7 +62,7 @@ Kit_App_Build/
 │   └── weekly-report/
 │       └── index.js       # Weekly Slack report
 ├── scripts/
-│   ├── send-weekly-report.js  # Manual report trigger script
+│   ├── preview-weekly-report.js # Read-only report preview
 │   └── test-calendar-integrations.js
 ├── utils/
 │   └── buildIcs.js        # Helper utility for .ics file generation (RFC 5545)
@@ -95,14 +95,22 @@ The dashboard and weekly Slack report show public render counts. Anyone can rend
 Use the variable names in `.env.example`. Store credentials in the appropriate secret managers.
 
 1. Set a new independent `DASHBOARD_SECRET` with at least 32 random characters. Sign in at `/api/dashboard` over HTTPS. The server accepts the key by POST and issues a secure HTTP-only cookie for one hour. Rotating the key invalidates all sessions.
-2. Rotate `WEEKLY_REPORT_SECRET` in Vercel and GitHub Actions together. Manual reports require `x-report-secret` and integration checks require `x-test-secret`. The Vercel schedules use `CRON_SECRET` as a bearer token on GET. Backfills require the manual header. No credentials belong in URLs.
+2. Rotate `WEEKLY_REPORT_SECRET` in Vercel and GitHub Actions together. Manual report previews require `x-report-secret` and integration checks require `x-test-secret`. The Vercel schedules use `CRON_SECRET` as a bearer token on GET. Backfills require the manual header. No credentials belong in URLs.
 3. Retain `SLACK_WEBHOOK_URL`, Vercel KV settings and the CI deployment lookup token `VERCEL_TOKEN`. The old email route is retired. Revoke the previous email webhook at its provider because copies persist in history.
 4. Leave optional logging disabled until the receiver requires authenticated HTTPS. Rotate `VPS_LOG_SECRET` at both ends and set `VPS_LOG_URL` to the final HTTPS endpoint without query parameters or redirects. Treat its contents as unverified diagnostics. Keep the old plaintext listener closed.
 5. After an approved release, check the signed-in dashboard, a stateless download and the next scheduled reports. If needed, disable optional logging and restrict operational routes before reverting a deployment. Keep revoked credentials disabled. Restore the hardened handlers before reopening operations. Legacy counts remain read-only, so no database rollback is needed.
 
+### Production alias and preview protection
+
+Preserve public access to `https://kit-app-build.vercel.app`. Kit, mailed links and health checks depend on that exact host. Confirm the provider exempts it before changing protection. Never put a protection token in a Kit or calendar link.
+
+The main workflow first checks Vercel metadata for a ready production build whose full revision matches `GITHUB_SHA`. The public alias must then acknowledge that revision on a parameter-free `/api/ics` request (expected HTTP 400). Only then does CI send the app credential. The test endpoint and every public HTTP fixture must confirm the same revision. Enable the production system variables `VERCEL_ENV` and `VERCEL_GIT_COMMIT_SHA`. Missing revision metadata, a sign-in page or a concurrent promotion fail the check.
+
+Branches use offline fixtures. Keep production secrets out of preview environments. The scheduled report and scheduled integration failure path require production and cron authentication. Manual checks use only their app headers. If installing the separate VPS health script, change its existing cron invocation to include `--scheduled` in the same release. Without the flag it prints results locally only.
+
 ### Testing
 
-Run `npm ci` and `npm test` with Node 22.15+ for local regression tests using simulated KV, HTTP and Slack. The separate `npm run test-calendars` and `npm run send-weekly-report` scripts contact the configured HTTPS deployment and can post to Slack. Use only for authorized live operations.
+Run `npm ci` and `npm test` with Node 22.15+ for local regression tests using simulated KV, HTTP and Slack. After deploying this version, `npm run test-calendars` and `npm run preview-weekly-report` contact production without sending Slack messages. Each command first confirms the public alias serves the full revision in `GITHUB_SHA` or the current local commit. Run it from the released revision. The integration checks still create anonymous render counts. The preview skips aggregation. Backfill is a separate explicit write.
 
 ---
 

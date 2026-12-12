@@ -31,7 +31,7 @@ registerHooks({
 
 export function reset() {
   for (const name of ["WEEKLY_REPORT_SECRET", "CRON_SECRET", "DASHBOARD_SECRET",
-    "VPS_LOG_URL", "VPS_LOG_SECRET", "SLACK_WEBHOOK_URL", "VERCEL_URL", "DEBUG"]) delete process.env[name];
+    "VPS_LOG_URL", "VPS_LOG_SECRET", "SLACK_WEBHOOK_URL", "VERCEL_URL", "VERCEL_GIT_COMMIT_SHA", "VERCEL_ENV", "DEBUG"]) delete process.env[name];
   data.clear();
   reads.length = calls.length = 0;
   Settings.now = () => Date.parse("2026-10-02T12:00:00Z");

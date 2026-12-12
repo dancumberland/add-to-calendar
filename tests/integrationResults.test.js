@@ -8,13 +8,14 @@ function run(input) {
   const result = spawnSync(process.execPath, [script], {
     input: typeof input === "string" ? input : JSON.stringify(input),
     encoding: "utf8",
-    env: {},
+    env: { GITHUB_SHA: "a".repeat(40) },
   });
   assert.ifError(result.error);
   return result;
 }
 
 const valid = {
+  revision: "a".repeat(40), environment: "production",
   summary: { total: 2, passed: 2, failed: 0, unitTests: 1, httpTests: 1 },
   allPassed: true,
   tests: [
@@ -33,12 +34,15 @@ test("CI rejects missing, malformed, empty, failed and inconsistent responses", 
   const summary = patch => ({ ...valid, summary: { ...valid.summary, ...patch } });
   const fixtures = {
     empty: "",
+    prefixOnly: { ...valid, revision: "a".repeat(12) },
+    staleDeployment: { ...valid, revision: "a".repeat(39) + "b" },
+    preview: { ...valid, environment: "preview" },
     malformed: "PRIVATE-FIXTURE",
     flat: { total: 2, passed: 2, failed: 0 },
     missingSummary: { ...valid, summary: undefined },
     missingStatus: { ...valid, allPassed: undefined },
     missingTests: { ...valid, tests: undefined },
-    zero: { summary: { total: 0, passed: 0, failed: 0, unitTests: 0, httpTests: 0 }, tests: [], allPassed: true },
+    zero: { ...valid, summary: { total: 0, passed: 0, failed: 0, unitTests: 0, httpTests: 0 }, tests: [], allPassed: true },
     noHttp: summary({ unitTests: 2, httpTests: 0 }),
     noUnits: summary({ unitTests: 0, httpTests: 2 }),
     malformedCount: summary({ total: "2" }),

@@ -1,3 +1,4 @@
+import { acknowledgeRevision } from "../../utils/revision.js";
 // /api/ics/index.js
 // Stateless ICS generation — builds the .ics file on the fly from query params.
 // This replaces the old KV-based approach so Apple calendar links never expire.
@@ -5,6 +6,7 @@
 import { buildIcs } from "../../utils/buildIcs.js";
 
 export default async function handler(req, res) {
+  acknowledgeRevision(req, res);
   const { title, start, end, location, description } = req.query;
 
   if ([title, start, end, location, description].some(value => value !== undefined && typeof value !== "string")) {

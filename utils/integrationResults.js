@@ -1,5 +1,10 @@
+import { fullRevision } from "./revision.js";
+
 // Shared by CI and the manual runner. Missing evidence cannot count as a pass.
-export function verifyIntegrationResults(result) {
+export function verifyIntegrationResults(result, expected) {
+  if (!fullRevision(expected) || result?.revision !== expected || result.environment !== "production") {
+    throw new Error("Calendar results do not match the production revision");
+  }
   const { summary, tests, allPassed } = result ?? {};
   const { total, passed, failed, unitTests, httpTests } = summary ?? {};
   if (![total, passed, failed, unitTests, httpTests].every(Number.isSafeInteger) ||

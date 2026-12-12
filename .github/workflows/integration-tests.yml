@@ -11,73 +11,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Wait for Vercel deployment
-        # VERCEL_TOKEN required for SHA-bound testing (prevents false passes on stale deployments).
-        # Get a token at vercel.com/account/tokens → add as VERCEL_TOKEN repo secret:
-        #   gh secret set VERCEL_TOKEN --repo dancumberland/add-to-calendar --body "your-token"
-        # Without it this step fails loudly (fail-closed) rather than silently testing old code.
+      - name: Check integration and deployment contracts offline
+        run: node --test tests/integrationResults.test.js tests/deployment.test.js
+
+      - name: Wait for the production alias to serve this exact commit
+        if: github.ref == 'refs/heads/main'
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-        run: |
-          if [ -z "$VERCEL_TOKEN" ]; then
-            echo "::error::VERCEL_TOKEN not set. CI cannot verify this commit is deployed."
-            echo "::error::Add it at: github.com/dancumberland/add-to-calendar/settings/secrets/actions"
-            echo "::error::Get a token at: vercel.com/account/tokens"
-            exit 1
-          fi
+        run: node scripts/wait-calendar-release.js
 
-          echo "Waiting for Vercel deployment of commit: $GITHUB_SHA"
-          DEPLOY_URL=""
-
-          # SHA-bound: poll until deployment for THIS commit's SHA is READY
-          for i in $(seq 1 18); do
-            sleep 10
-            RESPONSE=$(curl -sf \
-              -H "Authorization: Bearer $VERCEL_TOKEN" \
-              "https://api.vercel.com/v6/deployments?app=kit-app-build&limit=10" 2>/dev/null || echo '{}')
-            RESULT=$(echo "$RESPONSE" | python3 -c "
-          import json, sys
-          data = json.load(sys.stdin)
-          sha = '$GITHUB_SHA'
-          for d in data.get('deployments', []):
-            meta = d.get('meta', {})
-            if meta.get('githubCommitSha', '').startswith(sha[:12]):
-              state = d.get('state', '')
-              if state == 'READY':
-                print('ready:https://' + d['url'])
-              elif state == 'ERROR':
-                print('error')
-              else:
-                print('building')
-              break
-          " 2>/dev/null || echo "")
-            if [[ "$RESULT" == ready:* ]]; then
-              DEPLOY_URL="${RESULT#ready:}"
-              echo "SHA-bound deployment ready: $DEPLOY_URL"
-              break
-            elif [ "$RESULT" = "error" ]; then
-              echo "Vercel deployment failed."
-              exit 1
-            fi
-            echo "Attempt $i/18: $RESULT..."
-          done
-
-          if [ -z "$DEPLOY_URL" ]; then
-            echo "::error::Timed out waiting for deployment of $GITHUB_SHA"
-            exit 1
-          fi
-          echo "DEPLOY_URL=$DEPLOY_URL" >> $GITHUB_ENV
-
-      - name: Check the integration response contract offline
-        run: node --test tests/integrationResults.test.js
-
-      - name: Run integration tests
+      - name: Run production integration tests without Slack
+        if: github.ref == 'refs/heads/main'
         env:
           WEEKLY_REPORT_SECRET: ${{ secrets.WEEKLY_REPORT_SECRET }}
         run: |
           set -euo pipefail
           : "${WEEKLY_REPORT_SECRET:?Missing integration credential}"
-          : "${DEPLOY_URL:?Missing verified deployment URL}"
+          : "${GITHUB_SHA:?Missing production revision}"
           curl --silent --show-error --fail --proto '=https' --max-time 90 \
             -H "x-test-secret: $WEEKLY_REPORT_SECRET" \
-            "$DEPLOY_URL/api/test-calendars" | node scripts/check-integration-results.js
+            -H "x-calendar-revision: $GITHUB_SHA" \
+            "https://kit-app-build.vercel.app/api/test-calendars" | node scripts/check-integration-results.js

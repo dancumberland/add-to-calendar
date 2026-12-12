@@ -17,6 +17,10 @@ See [cutover and rollback](../docs/README.md#configuration-and-cutover). Test lo
 
 The workflow read obsolete top-level totals. Missing fields defaulted to zero, allowing empty evidence to pass. CI and the manual runner now require positive unit and HTTP counts in `summary`, `allPassed` and matching successful entries in `tests`. The offline fixture suite exercises the CLI and the local endpoint suite checks its real response against that same validator.
 
+### Release checks on protected deployments
+
+Deployment-specific URLs can require platform sign-in. The CI runner and the six HTTP cases previously called them directly. Keep the established production alias public. Match its full Git revision before sending an app credential, then require the same revision from each subrequest. A ready build alone does not prove promotion. No bypass credential is used. Manual checks stay silent on success and failure. The existing production schedules retain their report and failure paths.
+
 ## Bug History
 
 | # | Date | Reporter | Symptom | Root Cause | Fix |
@@ -124,7 +128,7 @@ The midnight-UTC check is `hour === 0 && minute === 0 && second === 0`.
 ### What's running
 - **Corpus log** is optional. Configure authenticated HTTPS at both ends. Public diagnostics carry no raw settings snapshot and are not proof of Kit activity.
 - **Schema monitor** records an unverified count of unknown keys. No public Slack delivery.
-- **VPS health check** (`scripts/vps-health-check.py`): weekly, 8 scenarios, fetches ICS AND asserts the resolved DTSTART date (not just structure). Deployed at `/home/claude/kit-calendar-health/health_check.py`. Cron: Friday 7pm UTC. **Redeploy after edits**: `scp scripts/vps-health-check.py claude@<vps>:/home/claude/kit-calendar-health/health_check.py`.
+- **VPS health check** (`scripts/vps-health-check.py`): weekly, 8 scenarios, fetches ICS AND asserts the resolved DTSTART date (not just structure). Deployed at `/home/claude/kit-calendar-health/health_check.py`. Cron: Friday 7pm UTC. **Deployment dependency** — update the existing cron invocation to pass `--scheduled` together with the next script installation. Manual invocations never notify.
 - **Canary** (`scripts/canary-test.js`): validates DTSTART date accuracy, 10 scenarios (incl. browser-east + combined label). Run: `node scripts/canary-test.js`.
 - **Unmapped-tz tracker** records `kit_timezone_unmapped` on the optional receiver.
 - **CI gate** (`.github/workflows/integration-tests.yml`): HTTP integration tests on every push to main. **Requires VERCEL_TOKEN GitHub secret for SHA-bound testing — fails loudly without it.**
@@ -155,7 +159,7 @@ Triage order:
 1. Check which test failed in the GitHub Actions run log
 2. If it's an HTTP test (not a unit test), check if Vercel deployed successfully
 3. If `VERCEL_TOKEN` is set, the deployment URL is SHA-bound — check that the right deployment was tested
-4. Run the test endpoint manually: `curl -H "x-test-secret: [secret]" https://kit-app-build.vercel.app/api/test-calendars`
+4. Run `npm run test-calendars` from the released revision.
 
 ### Vercel env var whitespace breaks deploys (2026-04-08)
 - **Symptom**: CI fails at "Wait for Vercel deployment" step with "Vercel deployment failed." Deployment state is ERROR with 0ms build time — never even starts building.

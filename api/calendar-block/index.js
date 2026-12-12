@@ -1,3 +1,4 @@
+import { acknowledgeRevision } from "../../utils/revision.js";
 import { configured, httpsEndpoint } from '../../utils/auth.js';
 import { trackPublicRender } from "../../utils/analytics.js";
 import { DateTime } from "luxon";
@@ -108,6 +109,7 @@ const KNOWN_SETTINGS_KEYS = [
 const debug = (...a) => process.env.DEBUG === "true" && process.env.VERCEL_ENV !== "production" && console.log(...a);
 
 export default async function handler(req, res) {
+  acknowledgeRevision(req, res);
   // ---- CORS ----
   if (req.method === "OPTIONS") {
     res.setHeader("Access-Control-Allow-Origin", "*");
