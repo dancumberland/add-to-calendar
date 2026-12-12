@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { data, reads, calls, request } from "./local.js";
+import { verifyIntegrationResults } from "../utils/integrationResults.js";
 import ics from "../api/ics/index.js";
 import retired from "../api/ics/[id].js";
 import suite, { TEST_CASES } from "../api/test-calendars/index.js";
@@ -122,5 +123,6 @@ test("authenticated integration suite runs real parser and local-only HTTP fixtu
   assert.equal(result.body.summary.unitTests, TEST_CASES.length);
   assert.equal(result.body.summary.httpTests, 6);
   assert.equal(result.body.summary.failed, 0);
+  assert.match(verifyIntegrationResults(result.body), /6 HTTP/);
   assert.equal(result.code, 200);
 });

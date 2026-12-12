@@ -13,6 +13,10 @@ Read this before touching date parsing, timezone logic, or the observability sys
 
 See [cutover and rollback](../docs/README.md#configuration-and-cutover). Test locally with `npm test`.
 
+### Integration check contract
+
+The workflow read obsolete top-level totals. Missing fields defaulted to zero, allowing empty evidence to pass. CI and the manual runner now require positive unit and HTTP counts in `summary`, `allPassed` and matching successful entries in `tests`. The offline fixture suite exercises the CLI and the local endpoint suite checks its real response against that same validator.
+
 ## Bug History
 
 | # | Date | Reporter | Symptom | Root Cause | Fix |

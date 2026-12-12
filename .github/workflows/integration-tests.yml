@@ -68,30 +68,16 @@ jobs:
           fi
           echo "DEPLOY_URL=$DEPLOY_URL" >> $GITHUB_ENV
 
-      - name: Run integration tests
-        run: |
-          echo "Running Kit Calendar integration tests against: $DEPLOY_URL"
-          RESPONSE=$(curl -sf \
-            -H "x-test-secret: ${{ secrets.WEEKLY_REPORT_SECRET }}" \
-            "$DEPLOY_URL/api/test-calendars")
+      - name: Check the integration response contract offline
+        run: node --test tests/integrationResults.test.js
 
-          echo "$RESPONSE" | python3 -c "
-          import sys, json
-          data = json.load(sys.stdin)
-          passed = data.get('passed', 0)
-          failed = data.get('failed', 0)
-          total = data.get('total', 0)
-          http_passed = data.get('httpPassed', 0)
-          http_failed = data.get('httpFailed', 0)
-          print(f'Unit tests:  {passed}/{total} passed')
-          print(f'HTTP tests:  {http_passed}/{http_passed + http_failed} passed')
-          if failed > 0 or http_failed > 0:
-              print('FAILURES DETECTED:')
-              for r in data.get('results', []):
-                  if r.get('status') != 'PASS':
-                      print(f'  FAIL: {r[\"name\"]}')
-                      if r.get('error'):
-                          print(f'        {r[\"error\"]}')
-              sys.exit(1)
-          print('All tests passed.')
-          "
+      - name: Run integration tests
+        env:
+          WEEKLY_REPORT_SECRET: ${{ secrets.WEEKLY_REPORT_SECRET }}
+        run: |
+          set -euo pipefail
+          : "${WEEKLY_REPORT_SECRET:?Missing integration credential}"
+          : "${DEPLOY_URL:?Missing verified deployment URL}"
+          curl --silent --show-error --fail --proto '=https' --max-time 90 \
+            -H "x-test-secret: $WEEKLY_REPORT_SECRET" \
+            "$DEPLOY_URL/api/test-calendars" | node scripts/check-integration-results.js

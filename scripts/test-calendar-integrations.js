@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import "dotenv/config";
+import { verifyIntegrationResults } from "../utils/integrationResults.js";
 import { configured, httpsEndpoint } from "../utils/auth.js";
 
 const destination = httpsEndpoint(process.env.REPORT_URL || "https://kit-app-build.vercel.app");
@@ -13,14 +14,9 @@ try {
     headers: { "x-test-secret": key },
     redirect: "error",
   });
-  const result = await response.json();
-  if (result.summary) console.log(result.summary);
-  for (const test of result.tests || []) {
-    if (!test.passed) console.error(test.name, test.errors);
-  }
-  if (!response.ok || result.allPassed !== true) throw new Error();
-  console.log("Calendar integration tests passed");
+  if (!response.ok) throw new Error();
+  console.log(verifyIntegrationResults(await response.json()));
 } catch {
-  console.error("Calendar request failed");
+  console.error("Calendar integration request or result verification failed");
   process.exitCode = 1;
 }
