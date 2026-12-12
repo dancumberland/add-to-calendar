@@ -2,7 +2,7 @@
 
 This project is a content block plugin for the Kit.com platform. It allows Kit creators to easily embed customizable "Add to Calendar" buttons for Google Calendar, Apple Calendar, and Microsoft Outlook into their emails and landing pages.
 
-The backend is built with Node.js and runs on Vercel as a serverless function with automated usage tracking and weekly email reports.
+The backend is built with Node.js and runs on Vercel as a serverless function with public render counters and weekly Slack reports.
 
 ---
 
@@ -22,12 +22,8 @@ The backend is built with Node.js and runs on Vercel as a serverless function wi
 *   **Seamless Kit Integration:**
     *   Works in both Kit emails and landing pages.
     *   Provides a user-friendly placeholder in the editor when event details are missing.
-*   **Usage Analytics & Reporting:**
-    *   Automatic usage tracking for all calendar events created
-    *   Weekly email reports with comprehensive statistics
-    *   All-time totals and trend analysis
-    *   Timezone and event type insights
-*   **Secure & Private:** Uses a temporary, secure cache (Vercel KV) to handle calendar file generation. Usage data is anonymized and aggregated.
+*   **Reporting** counts anonymous renders, including previews and tests.
+*   **Downloads** use stateless calendar links. Treat the event details in each link as shareable.
 
 ---
 
@@ -41,7 +37,7 @@ The application follows a simple client-server model where the Kit.com editor is
     *   Parses the settings.
     *   Uses the `luxon` library to handle dates and timezones correctly.
     *   Generates the appropriate calendar URLs for Google and Outlook.
-    *   Creates an `.ics` calendar file for Apple Calendar and stores it in a temporary, secure cache (Vercel KV).
+    *   Creates a stateless link for Apple Calendar.
     *   Generates the button HTML with inline CSS styles based on the user's customization settings.
 4.  **Backend Responds:** The function returns a JSON object containing the generated HTML: `{ "code": 200, "html": "..." }`.
 5.  **Kit Renders:** Kit receives the response and injects the HTML directly into the editor, where the user sees their customized buttons.
@@ -62,12 +58,12 @@ Kit_App_Build/
 │   ├── calendar-block/
 │   │   └── index.js       # Core serverless function with usage tracking
 │   ├── ics/
-│   │   └── [id].js        # Serves generated .ics files from Vercel KV
+│   │   └── index.js       # Builds .ics from URL parameters
 │   └── weekly-report/
-│       └── index.js       # Weekly email report generation and sending
+│       └── index.js       # Weekly Slack report
 ├── scripts/
 │   ├── send-weekly-report.js  # Manual report trigger script
-│   └── test-webhook.js        # Webhook testing utility
+│   └── test-calendar-integrations.js
 ├── utils/
 │   └── buildIcs.js        # Helper utility for .ics file generation (RFC 5545)
 ├── Support_Site/
@@ -92,76 +88,21 @@ Kit_App_Build/
 
 ## 📊 Usage Analytics & Weekly Reports
 
-This application includes comprehensive usage tracking and automated weekly email reports to help you understand how your calendar plugin is being used.
+The dashboard and weekly Slack report show public render counts. Anyone can render a block, so these figures include tests, previews and automated traffic. They cannot establish verified Kit usage or unique events. New counters contain no event details. See [storage and retention](architecture.md).
 
-### What Gets Tracked
+### Configuration and cutover
 
-The system automatically tracks:
-- **Event Creation Count**: Total number of calendar events created
-- **Timezone Usage**: Which timezones are most popular with your users
-- **Event Types**: Categorized by content (meetings, appointments, personal events, etc.)
-- **Location Usage**: Percentage of events that include location information
-- **Daily/Weekly Patterns**: Usage trends over time
+Use the variable names in `.env.example`. Store credentials in the appropriate secret managers.
 
-### Weekly Email Reports
+1. Set a new independent `DASHBOARD_SECRET` with at least 32 random characters. Sign in at `/api/dashboard` over HTTPS. The server accepts the key by POST and issues a secure HTTP-only cookie for one hour. Rotating the key invalidates all sessions.
+2. Rotate `WEEKLY_REPORT_SECRET` in Vercel and GitHub Actions together. Manual reports require `x-report-secret` and integration checks require `x-test-secret`. The Vercel schedules use `CRON_SECRET` as a bearer token on GET. Backfills require the manual header. No credentials belong in URLs.
+3. Retain `SLACK_WEBHOOK_URL`, Vercel KV settings and the CI deployment lookup token `VERCEL_TOKEN`. The old email route is retired. Revoke the previous email webhook at its provider because copies persist in history.
+4. Leave optional logging disabled until the receiver requires authenticated HTTPS. Rotate `VPS_LOG_SECRET` at both ends and set `VPS_LOG_URL` to the final HTTPS endpoint without query parameters or redirects. Treat its contents as unverified diagnostics. Keep the old plaintext listener closed.
+5. After an approved release, check the signed-in dashboard, a stateless download and the next scheduled reports. If needed, disable optional logging and restrict operational routes before reverting a deployment. Keep revoked credentials disabled. Restore the hardened handlers before reopening operations. Legacy counts remain read-only, so no database rollback is needed.
 
-Every **Friday at noon Pacific**, you'll receive an automated email report containing:
+### Testing
 
-#### 🎯 All-Time Totals
-- Total events ever created since tracking began
-- Date of first tracked event
-- All-time location usage percentage
-- Most popular timezone and event type across all time
-
-#### 📊 Weekly Summary
-- Events created in the past week
-- Average events per day
-- Weekly location usage percentage
-- Most popular timezone and event type for the week
-
-#### 📈 Detailed Breakdown
-- Daily event counts for the past 7 days
-- Timezone distribution for the week
-- Event type categorization
-
-### Email Delivery Setup
-
-The system uses **Make.com** (free tier) for reliable email delivery:
-
-1. **Make.com Scenario**: Webhook → Email module
-2. **Webhook URL**: Configured in Vercel environment variables
-3. **Email Format**: HTML with professional styling and data tables
-
-### Environment Variables Required
-
-```bash
-# Core Configuration
-REPORT_EMAIL=your-email@example.com
-WEEKLY_REPORT_SECRET=your-secure-secret-here
-
-# Email Service (choose one)
-MAKE_WEBHOOK_URL=https://hook.us1.make.com/your-webhook-url
-# OR
-RESEND_API_KEY=your-resend-api-key
-```
-
-### Manual Testing & Triggers
-
-Test the webhook integration:
-```bash
-node scripts/test-webhook.js
-```
-
-Manually trigger a weekly report:
-```bash
-npm run send-weekly-report
-```
-
-### Data Storage
-
-- **Daily Metrics**: Stored in Vercel KV with 30-day expiration
-- **All-Time Totals**: Stored in Vercel KV with no expiration
-- **Privacy**: All data is anonymized and aggregated (no personal information stored)
+Run `npm ci` and `npm test` with Node 22.15+ for local regression tests using simulated KV, HTTP and Slack. The separate `npm run test-calendars` and `npm run send-weekly-report` scripts contact the configured HTTPS deployment and can post to Slack. Use only for authorized live operations.
 
 ---
 
@@ -169,7 +110,7 @@ npm run send-weekly-report
 
 ### Prerequisites
 
-*   Node.js (v18 or later)
+*   Node.js (v22.15 or later)
 *   A free [Vercel](https://vercel.com) account and the Vercel CLI.
 
 ### Local Development
@@ -193,55 +134,6 @@ npx vercel --prod
 ```
 
 This single command handles the build process and deploys the function to the live URL associated with your Vercel project.
-
-### Environment Variables Setup
-
-Configure these environment variables in your Vercel dashboard:
-
-#### Required Variables
-```bash
-REPORT_EMAIL=dan.cumberland@gmail.com
-WEEKLY_REPORT_SECRET=your-secure-secret-here
-```
-
-#### Email Service Configuration
-Choose one email delivery method:
-
-**Option 1: Make.com (Recommended - Free)**
-```bash
-MAKE_WEBHOOK_URL=https://hook.us1.make.com/your-webhook-url
-```
-
-**Option 2: Resend.com (3,000 emails/month free)**
-```bash
-RESEND_API_KEY=your-resend-api-key
-```
-
-### Make.com Webhook Setup
-
-1. **Create Make.com Account**: Sign up at make.com (free tier)
-2. **Create New Scenario**: 
-   - **Trigger**: Webhook module
-   - **Action**: Email module
-3. **Configure Email Module**:
-   - **To**: `{{1.to}}` or your email address
-   - **Subject**: `{{1.subject}}` or custom subject
-   - **Content Type**: HTML
-   - **Content**: `{{1.html}}`
-4. **Copy Webhook URL**: Add to Vercel environment variables
-5. **Activate Scenario**: Turn on the scenario in Make.com
-
-### Testing the Setup
-
-**Test webhook integration**:
-```bash
-node scripts/test-webhook.js
-```
-
-**Manually trigger weekly report**:
-```bash
-npm run send-weekly-report
-```
 
 **Test calendar functionality**:
 ```bash
@@ -306,17 +198,6 @@ This workflow will:
 
 ### Common Issues
 
-**Webhook Test Fails (404 Error)**
-- Verify the complete webhook URL from Make.com (should be much longer than the truncated version)
-- Ensure Make.com scenario is active
-- Check Make.com execution logs for errors
-
-**No Weekly Email Received**
-- Verify `MAKE_WEBHOOK_URL` is set in Vercel environment variables
-- Check Make.com scenario is active and properly configured
-- Test webhook manually: `node scripts/test-webhook.js`
-- Check Vercel function logs for cron job execution
-
 **Deployment Errors**
 - Remove any invalid `functions` configuration from `vercel.json`
 - Ensure all dependencies are listed in `package.json`
@@ -356,13 +237,8 @@ This workflow will:
 2. Click on function name to view execution logs
 3. Check for errors in cron job execution or API calls
 
-**Monitor Make.com Executions**:
-1. Go to Make.com dashboard → Your scenario
-2. View execution history and logs
-3. Check for failed webhook deliveries
-
 **Check Cron Job Status**:
-- Cron jobs run automatically every Friday at noon Pacific (19:00 UTC)
+- Cron jobs run automatically for reports on Fridays at 19:00 UTC and integration checks on Mondays at 12:00 UTC
 - View execution in Vercel dashboard under Functions → Cron Jobs
 
 ### Data Recovery
@@ -370,6 +246,6 @@ This workflow will:
 If usage data appears lost:
 - Daily data expires after 30 days (stored in Vercel KV)
 - All-time totals are stored permanently
-- No personal data is stored, only aggregated statistics
+- Optional diagnostics have separate receiver retention.
 
 ---

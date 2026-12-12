@@ -2,6 +2,7 @@
 // Automated testing endpoint for calendar integrations
 // Validates that all calendar URLs are generated correctly
 
+import { hasCronAuth, httpsEndpoint, matches } from "../../utils/auth.js";
 import { buildIcs } from "../../utils/buildIcs.js";
 import { DateTime } from "luxon";
 // Shared parser — single source of truth (no more hand-copied subset that drifts).
@@ -646,6 +647,7 @@ async function runHttpTest(test, baseUrl) {
       // ---- Full pipeline: generate HTML, extract ICS URL, fetch it ----
       const blockResp = await fetch(`${baseUrl}/api/calendar-block`, {
         method: "POST",
+        redirect: "error",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ settings: test.settings }),
       });
@@ -668,7 +670,8 @@ async function runHttpTest(test, baseUrl) {
       const icsUrl = icsMatch[1];
       result.details.icsUrl = icsUrl;
 
-      const icsResp = await fetch(icsUrl);
+      if (new URL(icsUrl).origin !== baseUrl) throw new Error("Unexpected ICS host");
+      const icsResp = await fetch(icsUrl, { redirect: "error" });
       result.details.icsStatus = icsResp.status;
 
       if (icsResp.status !== 200) {
@@ -694,7 +697,7 @@ async function runHttpTest(test, baseUrl) {
       const url = `${baseUrl}/api/ics?${params}`;
       result.details.url = url;
 
-      const resp = await fetch(url);
+      const resp = await fetch(url, { redirect: "error" });
       result.details.status = resp.status;
 
       if (resp.status !== test.expect.status) {
@@ -819,7 +822,7 @@ export function runTest(testCase) {
 }
 
 async function sendFailureAlert(results) {
-  const webhookUrl = process.env.SLACK_WEBHOOK_URL;
+  const webhookUrl = httpsEndpoint(process.env.SLACK_WEBHOOK_URL);
   if (!webhookUrl) {
     console.error("SLACK_WEBHOOK_URL not set — cannot send test failure alert");
     return;
@@ -847,13 +850,14 @@ async function sendFailureAlert(results) {
         type: "context",
         elements: [
           { type: "mrkdwn", text: `Env: ${results.environment} · ${results.timestamp}` },
-          { type: "mrkdwn", text: `<https://kit-app-build.vercel.app/api/dashboard?secret=${encodeURIComponent(process.env.WEEKLY_REPORT_SECRET)}|View Dashboard>` },
+          { type: "mrkdwn", text: `<https://kit-app-build.vercel.app/api/dashboard|View Dashboard>` },
         ],
       },
     ],
   };
 
   const resp = await fetch(webhookUrl, {
+    redirect: "error",
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -865,16 +869,10 @@ async function sendFailureAlert(results) {
 }
 
 export default async function handler(req, res) {
-  // Verify secret for security (allow Vercel cron jobs through)
-  const secret = req.headers['x-test-secret'] || req.query.secret;
-  const expectedSecret = process.env.WEEKLY_REPORT_SECRET;
-  const isVercelCron = req.headers['x-vercel-cron'] === '1';
-  const hasCronSecret = req.headers['authorization'] === `Bearer ${process.env.CRON_SECRET}`;
-
-  // Allow if: valid secret provided, OR Vercel cron job, OR CRON_SECRET matches
-  if (expectedSecret && !isVercelCron && !hasCronSecret && secret !== expectedSecret) {
-    return res.status(401).json({ error: "Unauthorized" });
-  }
+  res.setHeader("Cache-Control", "no-store");
+  if (req.method !== "GET") return res.status(405).json({ error: "Method not allowed" });
+  const manual = matches(req.headers?.["x-test-secret"], process.env.WEEKLY_REPORT_SECRET);
+  if (!manual && !hasCronAuth(req)) return res.status(401).json({ error: "Unauthorized" });
 
   const startTime = Date.now();
   const results = {
@@ -895,7 +893,7 @@ export default async function handler(req, res) {
   }
 
   // Run HTTP tests (hit real endpoints over the network)
-  const baseUrl = `${req.headers["x-forwarded-proto"] || "https"}://${req.headers.host}`;
+  const baseUrl = `https://${process.env.VERCEL_URL || "kit-app-build.vercel.app"}`;
   const httpResults = await Promise.all(HTTP_TEST_CASES.map(t => runHttpTest(t, baseUrl)));
   for (const result of httpResults) {
     results.tests.push(result);
@@ -909,7 +907,7 @@ export default async function handler(req, res) {
   results.allPassed = results.summary.failed === 0;
 
   // Log results
-  console.log("Calendar Integration Test Results:", JSON.stringify(results, null, 2));
+  console.log("Calendar Integration Test Results:", results.summary);
 
   // Alert on failures
   if (!results.allPassed) {

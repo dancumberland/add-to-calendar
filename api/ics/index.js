@@ -7,6 +7,9 @@ import { buildIcs } from "../../utils/buildIcs.js";
 export default async function handler(req, res) {
   const { title, start, end, location, description } = req.query;
 
+  if ([title, start, end, location, description].some(value => value !== undefined && typeof value !== "string")) {
+    return res.status(400).send("Expected single text values");
+  }
   if (!title || !start || !end) {
     return res.status(400).send("Missing required params: title, start, end");
   }

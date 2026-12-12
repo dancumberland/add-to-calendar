@@ -1,96 +1,68 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import vm from "node:vm";
-import { getDashboardPageWindow } from "../utils/dashboardPaging.js";
+import { data, reads, request } from "./local.js";
+const dashboard = (await import("../api/dashboard/index.js")).default;
+const key = "fixture-".repeat(5);
 
-const fixtureSecret = "dashboard-test-key";
-const source = fs.readFileSync(new URL("../api/dashboard/index.js", import.meta.url), "utf8")
-  .replace('import { getWeeklyTrendPage, getAllTimeStats } from "../../utils/analytics.js";', "")
-  .replace("export default async function handler", "async function handler");
-
-async function getWeeklyTrendPage(options) {
-  const window = getDashboardPageWindow({ ...options, now: new Date("2026-10-02T12:00:00Z") });
-  return {
-    ...window,
-    weeklyTotals: window.weekRanges.map((range, index) => ({
-      ...range,
-      week: `${range.weekStart} – ${range.weekEnd}`,
-      total: index + 1,
-    })),
-  };
+async function login() {
+  process.env.DASHBOARD_SECRET = key;
+  const page = await request(dashboard, { method: "POST", body: { key } });
+  assert.equal(page.code, 303);
+  assert.equal(page.headers.Location, "/api/dashboard");
+  const cookie = page.headers["Set-Cookie"];
+  assert.match(cookie, /^__Host-kit-dashboard=.+; Max-Age=3600; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
+  assert.ok(!cookie.includes(key));
+  return cookie.split(";")[0];
 }
 
-async function getAllTimeStats() {
-  return { firstEvent: "2025-08-19", lastEventDate: "2026-10-02", totalEvents: 12345 };
-}
-
-const handler = new vm.Script(`${source}\nhandler;`).runInNewContext({
-  getWeeklyTrendPage,
-  getAllTimeStats,
-  process: { env: { WEEKLY_REPORT_SECRET: fixtureSecret } },
-  Date,
-  Math,
-  JSON,
-  Number,
-  String,
+test("dashboard requires its own key and never authorizes a URL", async () => {
+  process.env.WEEKLY_REPORT_SECRET = key;
+  assert.equal((await request(dashboard)).code, 503);
+  process.env.DASHBOARD_SECRET = key;
+  const redirect = await request(dashboard, { query: { secret: key } });
+  assert.equal(redirect.headers.Location, "/api/dashboard");
+  assert.equal(redirect.headers["Set-Cookie"], undefined);
+  assert.equal((await request(dashboard)).code, 401);
+  assert.equal((await request(dashboard, { method: "POST", body: { key: "wrong" } })).code, 401);
+  assert.equal(reads.length, 0);
 });
 
-function createResponse() {
-  const result = { statusCode: 200, headers: {}, body: "" };
-  result.res = {
-    status(code) { result.statusCode = code; return this; },
-    setHeader(name, value) { result.headers[name] = value; return this; },
-    send(value) { result.body = String(value); return this; },
-    json(value) { result.body = JSON.stringify(value); return this; },
-  };
-  return result;
-}
-
-test("dashboard GET preserves query-key auth and renders full date labels and ranges", async () => {
-  const unauthorized = createResponse();
-  await handler({ method: "GET", query: {}, headers: {} }, unauthorized.res);
-  assert.equal(unauthorized.statusCode, 401);
-
-  const page = createResponse();
-  await handler({ method: "GET", query: { secret: fixtureSecret, weeks: "8", page: "0" }, headers: {} }, page.res);
-  assert.equal(page.statusCode, 200);
-  assert.equal(page.headers["Set-Cookie"], undefined);
-  assert.equal(page.headers["Referrer-Policy"], "no-referrer");
-  assert.equal(page.body.includes(fixtureSecret), false);
-  assert.match(page.body, /<option value="8" selected>8 weeks<\/option>/);
-  assert.match(page.body, /<option value="12"\s*>12 weeks<\/option>/);
-  assert.match(page.body, /<option value="24"\s*>24 weeks<\/option>/);
-  assert.match(page.body, /<option value="52"\s*>1 year<\/option>/);
-  assert.match(page.body, /2026-09-21/);
-  assert.match(page.body, /2026-09-27/);
-  assert.match(page.body, /Weeks run Monday through Sunday/);
+test("dashboard rejects tampering and expired sessions and clears the cookie on logout", async t => {
+  const cookie = await login();
+  const wrong = cookie.slice(0, -1) + (cookie.endsWith("a") ? "b" : "a");
+  assert.equal((await request(dashboard, { headers: { cookie: wrong } })).code, 401);
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 3600000);
+  assert.equal((await request(dashboard, { headers: { cookie } })).code, 401);
+  assert.equal(reads.length, 0);
+  const logout = await request(dashboard, { method: "POST", body: { logout: "1" } });
+  assert.match(logout.headers["Set-Cookie"], /Max-Age=0/);
 });
 
-test("GET query parameters select older pages and invalid ranges fall back safely", async () => {
-  const olderPage = createResponse();
-  await handler({ method: "GET", query: { secret: fixtureSecret, weeks: "8", page: "1" }, headers: {} }, olderPage.res);
-  assert.equal(olderPage.statusCode, 200);
-  assert.match(olderPage.body, /"page":1/);
-  assert.match(olderPage.body, /"rangeWeeks":8/);
-  assert.match(olderPage.body, /"hasNext":true/);
-  assert.match(olderPage.body, /"hasPrevious":true/);
-  assert.match(olderPage.body, /"startDate":"2026-06-08"/);
-  assert.match(olderPage.body, /"endDate":"2026-08-02"/);
-
-  const badRange = createResponse();
-  await handler({ method: "GET", query: { secret: fixtureSecret, weeks: "10", page: "0" }, headers: {} }, badRange.res);
-  assert.match(badRange.body, /<option value="12" selected>12 weeks<\/option>/);
-});
-
-test("range controls reset to newest, retain query auth, and block repeat navigation", async () => {
-  const page = createResponse();
-  await handler({ method: "GET", query: { secret: fixtureSecret }, headers: {} }, page.res);
-  assert.match(page.body, /rangeSelect\.addEventListener\('change', \(\) => loadPage\(Number\(rangeSelect\.value\), 0\)\)/);
-  assert.match(page.body, /const params = new URLSearchParams\(location\.search\)/);
-  assert.match(page.body, /location\.assign\(location\.pathname \+ '\?' \+ params\.toString\(\) \+ location\.hash\)/);
-  assert.match(page.body, /previousButton\.disabled = true/);
-  assert.match(page.body, /nextButton\.disabled = true/);
-  assert.match(page.body, /previousButton\.disabled = !state\.hasPrevious/);
-  assert.match(page.body, /nextButton\.disabled = !state\.hasNext/);
+test("authenticated dashboard preserves completed weeks, old pages and clean controls", async () => {
+  const cookie = await login();
+  data.set("usage:total", { firstEvent: "2025-08-19", totalEvents: 12345 });
+  data.set("usage:weekly:2026-09-27", { count: 72 });
+  for (const weeks of [8, 12, 24, 52, 10]) {
+    const page = await request(dashboard, { headers: { cookie }, query: { weeks } });
+    assert.equal(page.code, 200);
+    assert.match(page.headers["Content-Security-Policy"], /script-src 'none'/);
+    assert.equal(page.headers["Referrer-Policy"], "no-referrer");
+    assert.match(page.headers["Cache-Control"], /no-store/);
+    assert.doesNotMatch(page.body, /<script|https?:|secret/i);
+    assert.ok(!page.body.includes(key));
+    const expected = weeks === 10 ? 12 : weeks;
+    assert.ok(page.body.includes(`value="${expected}" selected`));
+    assert.equal(page.body.match(/<li>/g).length, expected);
+    assert.match(page.body, /through 2026-09-27/);
+    assert.match(page.body, /Sep 21, 2026 – Sep 27, 2026/);
+    assert.match(page.body, /Weeks run Monday through Sunday/);
+    assert.match(page.body, /Unverified public renders/);
+  }
+  const older = await request(dashboard, { headers: { cookie }, query: { weeks: "8", page: "1" } });
+  assert.match(older.body, /2026-06-08 through 2026-08-02/);
+  assert.match(older.body, /name="page" value="2" >← Older/);
+  assert.match(older.body, /name="page" value="0" >Newer/);
+  assert.match(older.body, /card-value">72</);
+  assert.match(older.body, /No data/);
 });

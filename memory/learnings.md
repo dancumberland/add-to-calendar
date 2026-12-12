@@ -4,6 +4,15 @@ Read this before touching date parsing, timezone logic, or the observability sys
 
 ---
 
+## December 12, 2026 — Public rendering and operator access
+
+- URL credentials traveled into Slack and browser history. Use a separate dashboard key via POST, signed one-hour cookies and script-free HTML. Only range and page appear in navigation.
+- Unconfigured secrets and unverified scheduler hints previously allowed operational actions. Require explicit matching credentials on each route. The retired email webhook was present in the tree. Remove its callers, keep authenticated Slack reporting and revoke the old provider hook independently.
+- Plain HTTP exposed diagnostic traffic. Require HTTPS, a configured key and no redirects. Skip delivery when unavailable. Public requests cannot prove Kit identity. Remove public Slack sends and settings snapshots, and isolate anonymous counts from historic metrics.
+- The legacy file reader accepted arbitrary storage keys. The old 24-hour links have expired since the March migration. Return 410 without storage access. Keep current stateless links available and serialize escaped calendar text with CRLF and UTF-8-aware folding at 75 octets.
+
+See [cutover and rollback](../docs/README.md#configuration-and-cutover). Test locally with `npm test`.
+
 ## Bug History
 
 | # | Date | Reporter | Symptom | Root Cause | Fix |
@@ -80,7 +89,7 @@ The midnight-UTC check is `hour === 0 && minute === 0 && second === 0`.
 **Structural change — killed the copy.** The date parser + timezone map were extracted to `utils/kitDate.js`, imported by BOTH the endpoint and `api/test-calendars/index.js`. Previously the test kept a hand-copied SUBSET of the map that omitted all of Europe — exactly why this bug had zero test coverage. There is no longer a copy to drift.
 
 **Two new watchdogs (first internal detection for this class):**
-- **Unmapped-tz tracker**: when `resolveTimezone()` can't resolve a NAME and falls back to a fixed offset / UTC, the endpoint logs `kit_timezone_unmapped` + fires a Slack alert. A fixed offset has no DST → 1h-off summer times; this surfaces the next "Abu Dhabi"/"London, Dublin" before a user hits it.
+- **Unmapped-tz tracker** records `kit_timezone_unmapped` on the optional receiver.
 - **Combined-label handling**: `"London, Dublin (GMT+00:00)"` now resolves to `Europe/London` (DST-aware), not a fixed UTC+0.
 
 **Open question for Kit**: confirm the exact `tz` string Kit sends for the "London, Dublin (GMT+00:00)" option. If it's a bare Rails name ("London"), the map already covered it; if it's the combined label, the new handler covers it. Either way the DATE is fixed — this only affects whether summer event TIMES are correct.
@@ -97,36 +106,36 @@ The midnight-UTC check is `hour === 0 && minute === 0 && second === 0`.
 
 ### Unauthenticated endpoints WILL get hit
 - **Bug**: GET handler checked that `WEEKLY_REPORT_SECRET` env var *existed* but never verified it against the request. Bots/crawlers triggered spurious Slack reports.
-- **Fix**: GET handler requires either `Authorization: Bearer <CRON_SECRET>` (Vercel cron) or `?secret=` query param (manual). `CRON_SECRET` set in Vercel env vars.
+- **Fix**: GET handler requires either `Authorization: Bearer <CRON_SECRET>` (Vercel cron) or `x-report-secret` header (manual). `CRON_SECRET` set in Vercel env vars.
 - **Rule**: Every endpoint that has side effects (sending messages, writing data) needs auth, even if "only" called by cron.
 
 ### Backfill has a time window
 - Daily data has 30-day TTL. Weekly aggregates created from daily data can only be backfilled within that window. After 30 days, the stale aggregate is all you have.
-- Backfill route: `GET /api/weekly-report?backfill=true&secret=...&weeks=N` (max 8).
+- Backfill route: `GET /api/weekly-report?backfill=true&weeks=N` with `x-report-secret` (max 8, skips expired source weeks).
 
 ---
 
 ## Observability System (added 2026-04-05)
 
 ### What's running
-- **Corpus log** (`calendar_block_request`): structured JSON on every request — raw Kit input, detected mode, resolved date. Also logs `calendar_block_error` on failure path. Sent to VPS receiver (unlimited retention, JSONL files). Python HTTP receiver at `159.203.139.119:9201`, PM2 process `kit-log-receiver`, logs at `/home/claude/kit-calendar-log-receiver/logs/corpus-YYYY-MM-DD.jsonl`. Env vars: `VPS_LOG_URL` (`http://159.203.139.119:9201/log`), `VPS_LOG_SECRET`.
-- **Schema monitor** (`kit_schema_change`): fires when Kit sends unknown payload keys. Sends Slack alert via `SLACK_WEBHOOK_URL`. **Scope**: detects key additions only — NOT removal, semantic changes, or encoding drift.
+- **Corpus log** is optional. Configure authenticated HTTPS at both ends. Public diagnostics carry no raw settings snapshot and are not proof of Kit activity.
+- **Schema monitor** records an unverified count of unknown keys. No public Slack delivery.
 - **VPS health check** (`scripts/vps-health-check.py`): weekly, 8 scenarios, fetches ICS AND asserts the resolved DTSTART date (not just structure). Deployed at `/home/claude/kit-calendar-health/health_check.py`. Cron: Friday 7pm UTC. **Redeploy after edits**: `scp scripts/vps-health-check.py claude@<vps>:/home/claude/kit-calendar-health/health_check.py`.
 - **Canary** (`scripts/canary-test.js`): validates DTSTART date accuracy, 10 scenarios (incl. browser-east + combined label). Run: `node scripts/canary-test.js`.
-- **Unmapped-tz tracker**: `resolveTimezone()` fallback to fixed-offset/UTC logs `kit_timezone_unmapped` + Slack alert — surfaces a new Rails name or label format before a user hits it (the "next Abu Dhabi" early-warning).
+- **Unmapped-tz tracker** records `kit_timezone_unmapped` on the optional receiver.
 - **CI gate** (`.github/workflows/integration-tests.yml`): HTTP integration tests on every push to main. **Requires VERCEL_TOKEN GitHub secret for SHA-bound testing — fails loudly without it.**
 - **Incident runbook**: `docs/INCIDENT_RUNBOOK.md` — what to do when each alert fires.
 
 ### When the corpus log fires an anomaly
-Signs to look for in Logtail (`event = "calendar_block_request"`):
+Signs to look for on the optional receiver (`event = "calendar_block_request"`):
 - `resolved_date` doesn't match what you'd expect from `raw_date_iso` and `timezone_raw`
 - High frequency of `calendar_block_error` events
 - `detected_mode` shows only `midnight-utc` when you'd expect a mix (suggests Kit changed their encoding)
 
 **If you see a suspect entry**: Check `raw_date_iso` → manually compute what date it should produce → compare to `resolved_date`. If they don't match, there's a silent failure.
 
-### When the schema monitor fires (`kit_schema_change` Slack alert)
-1. Check the `unknown_keys` in the Vercel log for the event
+### When the schema monitor fires (`kit_schema_change` diagnostic)
+1. Check `unknown_count` and obtain a confirmed example from Kit
 2. Compare against `KNOWN_SETTINGS_KEYS` in `api/calendar-block/index.js`
 3. If the new key is benign (e.g. `version`, `locale`): add it to `KNOWN_SETTINGS_KEYS` and commit
 4. If the new key is a date/time variant: investigate if it changes the date parsing logic; update `docs/KIT-DATE-SPEC.md` first

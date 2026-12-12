@@ -261,7 +261,6 @@ export const TIMEZONE_MAP = {
  */
 export function resolveTimezone(kitTimezone) {
   if (!kitTimezone) {
-    console.warn('⚠️ TIMEZONE MISSING: No timezone provided, defaulting to UTC');
     return { iana: 'UTC', matched: false, method: 'missing' };
   }
 
@@ -269,7 +268,6 @@ export function resolveTimezone(kitTimezone) {
   if (kitTimezone.includes('/')) {
     const testDt = DateTime.now().setZone(kitTimezone);
     if (testDt.isValid) return { iana: kitTimezone, matched: true, method: 'iana' };
-    console.warn(`Invalid IANA timezone: ${kitTimezone}, defaulting to UTC`);
     return { iana: 'UTC', matched: false, method: 'invalid-iana' };
   }
 
@@ -326,13 +324,11 @@ export function resolveTimezone(kitTimezone) {
     const fixedOffset = `UTC${sign}${hours}${minutes > 0 ? ':' + String(minutes).padStart(2, '0') : ''}`;
     const testDt = DateTime.now().setZone(fixedOffset);
     if (testDt.isValid) {
-      console.warn(`⚠️ TIMEZONE NAME NOT FOUND: "${kitTimezone}" - using extracted offset ${fixedOffset}. Add this timezone name to TIMEZONE_MAP!`);
       return { iana: fixedOffset, matched: false, method: 'fixed-offset' };
     }
   }
 
-  // Step 7: true fallback — log loudly so we can fix the map.
-  console.error(`🚨 TIMEZONE NOT FOUND: "${kitTimezone}" - defaulting to UTC. THIS WILL CAUSE DATE ERRORS FOR USERS AHEAD OF UTC. Add this timezone to TIMEZONE_MAP immediately!`);
+  // Step 7: the caller records bounded, unverified diagnostics for fallback results.
   return { iana: 'UTC', matched: false, method: 'utc-fallback' };
 }
 

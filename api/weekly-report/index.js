@@ -1,102 +1,46 @@
 import { DateTime } from "luxon";
-import { getTwelveWeekTrend, getAllTimeStats, aggregateWeeklyData } from "../../utils/analytics.js";
+import { getWeeklyTrendPage, getAllTimeStats, aggregateWeeklyData } from "../../utils/analytics.js";
+import { hasCronAuth, httpsEndpoint, matches } from "../../utils/auth.js";
 
 export default async function handler(req, res) {
-  // Handle both POST requests (manual) and GET requests (cron)
-  if (req.method === 'GET') {
-    const secret = process.env.WEEKLY_REPORT_SECRET;
-    const cronSecret = process.env.CRON_SECRET;
-
-    if (!secret) {
-      return res.status(500).json({ error: 'WEEKLY_REPORT_SECRET environment variable not set' });
-    }
-
-    // Auth: require either Vercel cron header OR query param secret.
-    // Without this, any GET request (crawlers, bots) triggers a Slack report.
-    const authHeader = req.headers.authorization;
-    const isCronAuth = cronSecret && authHeader === `Bearer ${cronSecret}`;
-    const isSecretAuth = req.query.secret === secret;
-
-    if (!isCronAuth && !isSecretAuth) {
-      return res.status(401).json({ error: 'Unauthorized' });
-    }
-
-    // Backfill mode: re-aggregate recent weeks from daily data
-    if (req.query.backfill === 'true') {
-      try {
-        const weeksBack = Math.min(parseInt(req.query.weeks) || 4, 8);
-        const results = [];
-        for (let i = 1; i <= weeksBack; i++) {
-          const targetDate = DateTime.utc().minus({ weeks: i }).toISODate();
-          const result = await aggregateWeeklyData(targetDate, { force: true });
-          results.push(result);
-        }
-        return res.status(200).json({ success: true, backfill: results });
-      } catch (error) {
-        console.error('Backfill error:', error);
-        return res.status(500).json({ error: 'Backfill failed', details: error.message });
-      }
-    }
-
-    // Normal cron-triggered report
-    try {
-      // Aggregate last week's data before generating report
-      const aggregateResult = await aggregateWeeklyData();
-      console.log('Weekly aggregation:', aggregateResult);
-
-      const report = await generateWeeklyReport();
-      await sendSlackReport(report);
-
-      return res.status(200).json({
-        success: true,
-        message: 'Weekly report sent to Slack via cron',
-        aggregation: aggregateResult,
-        stats: report.summary
-      });
-    } catch (error) {
-      console.error('Cron job error:', error);
-      return res.status(500).json({ error: 'Failed to send weekly report', details: error.message });
-    }
+  res.setHeader("Cache-Control", "no-store");
+  if (!["GET", "POST"].includes(req.method)) {
+    return res.status(405).json({ error: "Method not allowed" });
   }
-
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
-
-  const { secret } = req.body;
-
-  if (secret !== process.env.WEEKLY_REPORT_SECRET) {
-    return res.status(401).json({ error: 'Unauthorized' });
+  const manual = matches(req.headers?.["x-report-secret"], process.env.WEEKLY_REPORT_SECRET);
+  const scheduled = req.method === "GET" && hasCronAuth(req);
+  const backfill = req.query?.backfill === "true";
+  if ((!manual && !scheduled) || (backfill && !manual)) {
+    return res.status(401).json({ error: "Unauthorized" });
   }
 
   try {
-    // Aggregate last week's data before generating report
-    const aggregateResult = await aggregateWeeklyData();
-    console.log('Weekly aggregation:', aggregateResult);
+    if (backfill) {
+      const weeks = Math.min(Math.max(Number.parseInt(req.query.weeks, 10) || 4, 1), 8);
+      const results = [];
+      for (let i = 1; i <= weeks; i++) {
+        const target = DateTime.utc().minus({ weeks: i }).toISODate();
+        results.push(await aggregateWeeklyData(target, { force: true }));
+      }
+      return res.status(200).json({ success: true, backfill: results });
+    }
 
+    const aggregation = await aggregateWeeklyData();
     const report = await generateWeeklyReport();
     await sendSlackReport(report);
-
-    res.status(200).json({
-      success: true,
-      message: 'Weekly report sent to Slack',
-      aggregation: aggregateResult,
-      stats: report.summary
+    return res.status(200).json({
+      success: true, message: "Weekly report sent to Slack", aggregation, stats: report.summary,
     });
-  } catch (error) {
-    console.error('Weekly report error:', error);
-    res.status(500).json({ error: 'Failed to generate or send report' });
+  } catch {
+    return res.status(500).json({ error: backfill ? "Backfill failed" : "Weekly report failed" });
   }
 }
 
 async function generateWeeklyReport() {
-  const trendData = await getTwelveWeekTrend();
+  const trendData = await getWeeklyTrendPage();
   const allTimeData = await getAllTimeStats();
 
-  // Use only COMPLETED weeks for comparison — the current partial week
-  // (weekOffset 0 in getTwelveWeekTrend) is always incomplete and makes
-  // WoW comparisons meaningless (e.g. 2 days vs 7 days = -67%).
-  const completedWeeks = trendData.weeklyTotals.slice(0, -1);
+  const completedWeeks = trendData.weeklyTotals;
   const thisWeek = completedWeeks[completedWeeks.length - 1];
   const lastWeek = completedWeeks[completedWeeks.length - 2];
 
@@ -132,13 +76,8 @@ async function generateWeeklyReport() {
 }
 
 async function sendSlackReport(report) {
-  const webhookUrl = process.env.SLACK_WEBHOOK_URL;
-
-  if (!webhookUrl) {
-    console.error('❌ SLACK_WEBHOOK_URL not set — falling back to console log');
-    console.log('📊 Report Data:', JSON.stringify(report, null, 2));
-    return true;
-  }
+  const webhookUrl = httpsEndpoint(process.env.SLACK_WEBHOOK_URL);
+  if (!webhookUrl) throw new Error("Slack unavailable");
 
   const { summary, allTime, period, weeklyTotals } = report;
   const trendSign = summary.totalEventsTrend >= 0 ? '+' : '';
@@ -147,27 +86,19 @@ async function sendSlackReport(report) {
   const recent8 = weeklyTotals.slice(-8);
   const maxVal = Math.max(...recent8.map(w => w.total), 1);
   const barWidth = 12;
-  // Convert "Mar 1" → "03/01" for consistent digit-width alignment
-  const MONTHS = { Jan:'01',Feb:'02',Mar:'03',Apr:'04',May:'05',Jun:'06',
-                   Jul:'07',Aug:'08',Sep:'09',Oct:'10',Nov:'11',Dec:'12' };
-  const padLabel = (label) => {
-    const parts = label.split(' ');
-    if (parts.length === 2 && MONTHS[parts[0]]) {
-      return `${MONTHS[parts[0]]}/${parts[1].padStart(2, '0')}`;
-    }
-    return label;
-  };
+  const padLabel = week => week.weekEnd.slice(5).replace("-", "/");
   const maxCount = Math.max(...recent8.map(w => w.total));
   const countWidth = String(maxCount).length;
   const chartRows = recent8.map((w, i) => {
-    const filled = Math.max(Math.round((w.total / maxVal) * barWidth), 1);
+    if (w.total === null) return `${padLabel(w)}  No data`;
+    const filled = Math.round((w.total / maxVal) * barWidth);
     const empty = barWidth - filled;
     const bar = '█'.repeat(filled) + '░'.repeat(empty);
     const count = String(w.total).padStart(countWidth);
     const isLatest = i === recent8.length - 1;
     const isLastWeek = i === recent8.length - 2;
     const suffix = isLatest ? '  ← latest full week' : (isLastWeek ? '  ← prior full week' : '');
-    return `${padLabel(w.week)}  ${bar}  ${count}${suffix}`;
+    return `${padLabel(w)}  ${bar}  ${count}${suffix}`;
   }).join('\n');
 
   const payload = {
@@ -185,7 +116,7 @@ async function sendSlackReport(report) {
         elements: [
           {
             type: 'mrkdwn',
-            text: `${period.start} → ${period.end}`,
+            text: `${period.start} → ${period.end} · Unverified public renders, including previews and tests`,
           },
         ],
       },
@@ -222,7 +153,7 @@ async function sendSlackReport(report) {
         elements: [
           {
             type: 'mrkdwn',
-            text: `<https://kit-app-build.vercel.app/api/dashboard?secret=${encodeURIComponent(process.env.WEEKLY_REPORT_SECRET)}|View Dashboard>`,
+            text: `<https://kit-app-build.vercel.app/api/dashboard|View Dashboard>`,
           },
         ],
       },
@@ -231,15 +162,14 @@ async function sendSlackReport(report) {
 
   const response = await fetch(webhookUrl, {
     method: 'POST',
+    redirect: 'error',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
 
   if (response.ok) {
-    console.log('✅ Weekly report posted to Slack');
     return true;
   } else {
-    const text = await response.text();
-    throw new Error(`Slack webhook failed: ${response.status} — ${text}`);
+    throw new Error(`Slack webhook failed: ${response.status}`);
   }
 }
